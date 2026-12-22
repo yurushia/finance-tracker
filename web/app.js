@@ -238,7 +238,7 @@ async function transactions(params) {
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const dayText = d => ({ '01234': 'Weekdays', '56': 'Weekends', '0123456': 'Every day' })[d] || [...d].map(n => DAYS[n]).join(', ');
-const CAT_ICONS = ['food', 'cart', 'bus', 'bag', 'film', 'game', 'bill', 'heart', 'home', 'plane', 'gift', 'book', 'dots'];
+const CAT_ICONS = ['food', 'cart', 'bus', 'bag', 'film', 'game', 'bill', 'heart', 'home', 'plane', 'gift', 'book', 'out', 'dots'];
 
 async function watchSort() {
   const button = $('[data-sort]'), status = $('#sorting');
@@ -257,26 +257,108 @@ async function watchSort() {
   }
 }
 
+// "mostly around 12:10" if more than half the payments are within an hour of it
+function usualTime(payments) {
+  if (payments.length === 1) return `${day(payments[0].at, { weekday: 'short' })} ${payments[0].at.slice(11, 16)}`;
+  const mins = payments.map(p => +p.at.slice(11, 13) * 60 + +p.at.slice(14, 16)).sort((a, b) => a - b), middle = mins[mins.length >> 1];
+  return mins.filter(m => Math.abs(m - middle) <= 60).length * 2 > mins.length ? `mostly around ${String(Math.floor(middle / 60)).padStart(2, '0')}:${String(middle % 60).padStart(2, '0')}` : 'different times';
+}
+
+// Rows all have the same height, so after each pick the next payee's buttons land under the mouse.
+function bindChecks(waiting) {
+  const box = $('#checks'), name = id => cats.find(c => c.id === id).name, SHOWN = 10;
+  if (!box) return;
+  box.innerHTML = h`<div class="said"><span class="small" role="status">${plural(waiting.length, 'payee')} to check</span><button data-undo hidden>Undo</button></div><div class="rows"></div><p class="quiet small after"></p><div class="info" id="info" hidden></div>`;
+  const rows = $('.rows', box), info = $('.info', box), undo = $('[data-undo]', box);
+  let busy = false, last, open, touch = false;
+  const make = p => {
+    const t = document.createElement('template');
+    t.innerHTML = h`<div class="pick"><button class="who" aria-expanded="false" aria-controls="info"><b>${p.name}</b><span class="quiet small">${plural(p.count, 'payment')} · ${cash(p.sgd)} · ${usualTime(p.payments)}</span></button>
+      <div class="guesses">${p.guesses.map((id, i) => h`<button data-id="${id}" title="${name(id)}"><small>${i + 1}</small><span>${name(id)}</span></button>`)}<button data-more>More…</button></div></div>`;
+    const row = t.content.firstChild;
+    row.payee = p;
+    return row;
+  };
+  const fill = () => {
+    while (rows.children.length < Math.min(SHOWN, waiting.length)) rows.append(make(waiting[rows.children.length]));
+    $('.after', box).textContent = waiting.length > SHOWN ? `${waiting.length - SHOWN} more after these.` : waiting.length ? '' : 'Every payee has a category.';
+  };
+  const hide = () => { open?.firstElementChild.setAttribute('aria-expanded', 'false'); open = null; info.hidden = true; };
+  const show = row => {
+    hide();
+    if (!row) return;
+    const p = open = row;
+    row.firstElementChild.setAttribute('aria-expanded', 'true');
+    info.innerHTML = h`<b>${p.payee.name}</b><span class="quiet small">${p.payee.how}</span><table>${p.payee.payments.map(t => h`<tr><td>${day(t.at, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}, ${t.at.slice(11, 16)}${t.merchant !== p.payee.name && h`<br><span class="quiet">${t.merchant}</span>`}${t.note && h`<br><span class="quiet">${t.note}</span>`}</td><td class="num">${t.kind === 'refund' && 'Refund '}${cash(t.cents, t.currency)}${t.currency !== 'SGD' && t.sgd && ` (${cash(t.sgd)})`}</td></tr>`)}</table>${p.payee.count > p.payee.payments.length && h`<span class="quiet small">and ${p.payee.count - p.payee.payments.length} earlier</span>`}`;
+    info.style.top = row.offsetTop + row.offsetHeight - 4 + 'px';
+    info.hidden = false;
+  };
+  const choose = async (row, id) => {
+    if (busy) return;
+    busy = true;  // until the next row has settled, so a double click can't sort that one too
+    const p = row.payee;
+    try {
+      await api('payees', 'PUT', { store: p.store, category_id: id });
+      const place = open === row && !touch ? [...rows.children].indexOf(row) : -1;
+      hide();
+      waiting.splice(waiting.indexOf(p), 1);
+      last = p;
+      undo.hidden = false;
+      $('.said span', box).textContent = `${p.name} is now ${name(id)}. ${waiting.length || 'None'} left.`;
+      row.classList.add('gone');
+      await new Promise(done => setTimeout(done, 260));
+      row.remove();
+      fill();
+      if (place >= 0) show(rows.children[place]);
+    } catch (e) { toast(e.message); } finally { busy = false; }
+  };
+  undo.onclick = () => busy || act(undo, async () => {
+    await api('payees', 'PUT', { store: last.store, category_id: last.guess, undo: true });
+    waiting.unshift(last);
+    hide();
+    rows.prepend(make(last));
+    if (rows.children.length > SHOWN) rows.lastElementChild.remove();
+    fill();
+    undo.hidden = true;
+    $('.said span', box).textContent = `${last.name} is back. ${waiting.length} left.`;
+  });
+  rows.addEventListener('pointerdown', e => touch = e.pointerType !== 'mouse');
+  rows.addEventListener('pointerover', e => { const row = e.target.closest('.pick'); if (e.pointerType === 'mouse' && row !== open && !busy) { touch = false; show(row); } });
+  rows.addEventListener('pointerleave', e => e.pointerType === 'mouse' && hide());
+  rows.addEventListener('click', e => {
+    const button = e.target.closest('button'), row = button?.closest('.pick');
+    if (!row) return;
+    if (button.dataset.id) choose(row, +button.dataset.id);
+    else if (button.classList.contains('who')) { if (touch || !e.detail) open === row ? hide() : show(row); }
+    else if (!busy) {
+      hide();
+      dialog.innerHTML = h`<form><h2>${row.payee.name}</h2><div class="all">${cats.map(c => h`<button type="button" data-id="${c.id}">${c.name}</button>`)}</div><footer><button type="button" class="cancel">Cancel</button></footer></form>`;
+      on('.cancel', 'click', () => dialog.close(), dialog);
+      on('[data-id]', 'click', b => { dialog.close(); choose(row, +b.dataset.id); }, dialog);
+      dialog.showModal();
+    }
+  });
+  fill();
+}
+
 async function categories() {
   const [{ rules }, check] = await Promise.all([api('categories'), api('payees')]), cat = id => cats.find(c => c.id === id);
   const ruleRow = r => h`<div class="item"><span class="badge">${icon(cat(r.category_id).icon)}</span><span class="who"><b class="wrap">${r.words || `${dayText(r.days)}, ${r.start} to ${r.stop}${r.low || r.high ? `, ${r.high ? `${cash(r.low)} to ${cash(r.high)}` : `from ${cash(r.low)}`}` : ''}`}</b><span class="quiet small">goes to ${cat(r.category_id).name}</span></span><button data-rule="${r.id}">Edit</button></div>`;
   const words = rules.filter(r => r.words), times = rules.filter(r => !r.words);
   return [h`<header class="top"><h1>Categories</h1><button data-cat="0">${icon('plus')}Category</button><button class="main" data-rule="0">${icon('plus')}Rule</button></header>
     ${(check.payees.length > 0 || check.has_ai) && h`<section class="card"><header><h2>Payees to check</h2>${check.has_ai && h`<button data-sort>Sort with AI</button>`}</header>
-      <p class="quiet small">${check.payees.length ? h`These have no category, or AI is only guessing. Pick one and all their payments follow, future ones too. If one is your own account, add it in <a href="#settings">Settings</a> instead.` : 'Every payee has a category.'}${!check.has_ai && ' With an AI key in Settings, AI can sort the ones it recognises.'}</p>${check.has_ai && check.error && h`<p class="small bad">The last AI sort didn’t finish: ${check.error} Press Sort with AI to carry on.</p>`}<p id="sorting" class="small" role="status" hidden></p>
-      ${check.payees.slice(0, 15).map(p => h`<div class="item pick"><span class="who"><b>${p.name}</b><span class="quiet small">${plural(p.count, 'payment')} · ${cash(p.sgd)} · last ${day(p.last, { day: 'numeric', month: 'short' })}${p.guess && ` · AI’s guess: ${cat(p.guess).name}`}</span></span><select data-payee="${p.store}" aria-label="Category for ${p.name}"><option value="">Choose…</option>${cats.map(c => option(c.id, c.name))}</select><button data-keep disabled>Save</button></div>`)}
-      ${check.payees.length > 15 && h`<p class="quiet small">${check.payees.length - 15} more after these.</p>`}</section>`}
+      <p class="quiet small">${check.payees.length ? h`The likeliest categories, best guess first. Pick one and all of that payee’s payments follow, future ones too. Hover over or tap a name to see its payments. If one is your own account, add it in <a href="#settings">Settings</a> instead.${check.has_ai && check.payees.some(p => !p.asked) && ' Some haven’t had guesses from AI yet, so they show your most used categories. Press Sort with AI to get them.'}` : 'Every payee has a category.'}${!check.has_ai && ' With an AI key in Settings, AI can sort the ones it recognises.'}</p>${check.has_ai && check.error && h`<p class="small bad">The last AI sort didn’t finish: ${check.error} Press Sort with AI to carry on.</p>`}<p id="sorting" class="small" role="status" hidden></p>
+      ${check.payees.length > 0 && h`<div id="checks"></div>`}</section>`}
     <div class="two"><section class="card"><header><h2>Your categories</h2></header>${cats.map(c => h`<div class="item"><span class="badge">${icon(c.icon)}</span><span class="who"><b>${c.name}</b></span><button data-cat="${c.id}">Edit</button></div>`)}</section>
     <div class="stack" style="gap:20px"><section class="card stack"><h2>By time</h2><p class="quiet small">Used when no payee rule or habit matches, so a Grab ride at dinner time still counts as transport.</p><div>${times.length ? times.map(ruleRow) : h`<p class="quiet">No time rules.</p>`}</div></section>
     <section class="card stack"><h2>By payee</h2><p class="quiet small">Matches whole words in the payee’s name. If no name matches, a store follows the category most of its payments have. A category you set on a transaction yourself always wins.</p><div>${words.map(ruleRow)}</div></section></div></div>`, () => {
-    on('[data-payee]', 'input', s => s.nextElementSibling.disabled = !s.value);
-    on('[data-keep]', 'click', b => act(b, async () => { const s = b.previousElementSibling; await api('payees', 'PUT', { store: s.dataset.payee, category_id: +s.value }); toast('Saved. To change it later, edit one of its transactions and tick “Always use this category”.'); await render(); }));
+    bindChecks(check.payees);
     on('[data-sort]', 'click', b => confirm('Send your unsorted payees to AI? It gets their names and a few amounts and times, but no account numbers or notes.') && act(b, async () => { await api('payees/sort', 'POST'); watchSort(); }));
     watchSort();  // a sort may already be running
     on('[data-cat]', 'click', b => {
       const c = cat(+b.dataset.cat) || { id: 0, name: '', icon: 'dots' };
       form(h`<h2>${c.id ? 'Edit' : 'Add'} category</h2><label>Name<input name="name" required maxlength="40" value="${c.name}"></label>
-        <label>Icon<select name="icon">${CAT_ICONS.map(i => option(i, { cart: 'Trolley', film: 'Film', dots: 'Dots', game: 'Controller', bag: 'Shopping bag' }[i] || i[0].toUpperCase() + i.slice(1), i === c.icon))}</select></label>
+        <label>Icon<select name="icon">${CAT_ICONS.map(i => option(i, { cart: 'Trolley', film: 'Film', dots: 'Dots', game: 'Controller', bag: 'Shopping bag', out: 'Arrow' }[i] || i[0].toUpperCase() + i.slice(1), i === c.icon))}</select></label>
         <footer>${c.id > 0 && h`<button type="button" class="danger plain">Delete</button>`}<button type="button" class="cancel">Cancel</button><button class="main">Save</button></footer>`, f => api('categories/' + c.id, 'PUT', f));
       if (c.id) removable(() => api('categories/' + c.id, 'DELETE'), `Delete ${c.name} and its rules? Its transactions stay, but lose this category.`);
     });

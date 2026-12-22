@@ -61,6 +61,8 @@ CATEGORIES = {  # name: (icon, words that put a payment here)
     "Games": ("game", "steam, steamgames, nintendo, playstation, xbox, epic games, riot games, hoyoverse, razer gold"),
     "Bills": ("bill", "singtel, starhub, m1, simba, circles.life, sp group, sp services, insurance, prudential, aia, iras, town council"),
     "Health": ("heart", "guardian, watsons, unity, clinic, dental, hospital, polyclinic, pharmacy, gym"),
+    "Friends & family": ("gift", ""),
+    "Transfer": ("out", ""),
     "Other": ("dots", ""),
 }
 OWN = "Wise, MariBank, Mari Credit Card"  # moving money there isn't spending: each sends its own email when the money is spent
@@ -105,6 +107,12 @@ def setup():
                 save_template(conn, template, active=1)
     # sure: 0 = AI's guess, 1 = AI is sure, 2 = picked by you. No category means AI couldn't tell.
     conn.execute("CREATE TABLE IF NOT EXISTS payees (store TEXT PRIMARY KEY, category_id INTEGER REFERENCES categories ON DELETE SET NULL, sure INTEGER NOT NULL)")
+    # Added later: AI's best guesses, most likely first, as category ids with commas between.
+    if "guesses" not in {c["name"] for c in conn.execute("PRAGMA table_info(payees)")}:
+        with write(conn):
+            conn.execute("ALTER TABLE payees ADD COLUMN guesses TEXT NOT NULL DEFAULT ''")
+            for name in ("Friends & family", "Transfer"):  # only this once, so that deleting them sticks
+                conn.execute("INSERT OR IGNORE INTO categories (name, icon) VALUES (?, ?)", (name, CATEGORIES[name][0]))
     # Added after the first release. low and high are cents in SGD, 0 for no limit.
     if "low" not in {c["name"] for c in conn.execute("PRAGMA table_info(rules)")}:
         with write(conn):
@@ -179,9 +187,9 @@ def stores(merchants):
 
 def sorted_payees(conn, merchants):
     """({merchant: store}, {store: its row in payees}). An answer saved under a masked name follows it to the full name."""
-    saved = conn.execute("SELECT * FROM payees WHERE category_id IS NOT NULL").fetchall()
+    saved = conn.execute("SELECT * FROM payees").fetchall()
     names = stores([*merchants, *(p["store"] for p in saved)])
-    return names, {names[p["store"]]: p for p in sorted(saved, key=lambda p: (p["sure"], names[p["store"]] == p["store"]))}  # the surest wins
+    return names, {names[p["store"]]: p for p in sorted(saved, key=lambda p: (p["category_id"] is not None, p["sure"], names[p["store"]] == p["store"]))}  # the surest wins
 
 
 def unsorted(conn):

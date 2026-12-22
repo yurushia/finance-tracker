@@ -10,6 +10,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from typing import Annotated, Literal
@@ -28,7 +29,7 @@ import rates
 NO_LOGIN = os.environ.get("NO_LOGIN") == "1"  # only for the debug scripts, which listen on this PC alone
 DEMO = os.environ.get("DEMO") == "1"
 STAY = 60 * 60 * 24 * 90  # seconds you stay signed in after your last visit
-ICONS = {"food", "cart", "bus", "bag", "film", "game", "bill", "heart", "home", "plane", "gift", "book", "dots"}
+ICONS = {"food", "cart", "bus", "bag", "film", "game", "bill", "heart", "home", "plane", "gift", "book", "out", "dots"}
 SPENT = "CASE kind WHEN 'spend' THEN coalesce(sgd, 0) WHEN 'refund' THEN -coalesce(sgd, 0) ELSE 0 END"
 
 syncing = threading.Lock()  # one Gmail sync at a time
@@ -65,7 +66,7 @@ def sort_payees(conn, again=False):
         sorter.update(running=True, done=0, total=0)
         payments = db.unsorted(conn)
         asked = {r["store"] for r in conn.execute("SELECT store FROM payees")}
-        known = {store for store, p in db.sorted_payees(conn, [])[1].items() if p["sure"] == 2} if again else asked
+        known = {store for store, p in db.sorted_payees(conn, [])[1].items() if p["sure"] == 2 and p["category_id"]} if again else asked
         # New ones first, so that after a problem the next try carries on instead of starting over.
         todo = sorted(((store, some) for store, some in payments.items() if store not in known), key=lambda x: x[0] in asked)
         sorter["total"], failed = len(todo), 0
@@ -108,9 +109,10 @@ def sort_batch(conn, some):
         asked.append(describe(payments) | ({"customer_says": sorted(mine)} if mine else {}))
     answers = ai.sort(db.get(conn, "ai_key"), asked, list(ids), tokens(conn))
     with db.write(conn):
-        for (store, _), (name, sure) in zip(some, answers):
-            conn.execute("INSERT INTO payees SELECT ?, (SELECT id FROM categories WHERE name = ?), ? WHERE 1"  # you may have picked one while AI was busy
-                         " ON CONFLICT (store) DO UPDATE SET category_id = excluded.category_id, sure = excluded.sure WHERE sure != 2 OR category_id IS NULL", (store, name, int(sure and name != "")))
+        for (store, _), (name, sure, guesses) in zip(some, answers):
+            conn.execute("INSERT INTO payees (store, category_id, sure, guesses) SELECT ?, (SELECT id FROM categories WHERE name = ?), ?, ? WHERE 1"  # you may have picked one while AI was busy
+                         " ON CONFLICT (store) DO UPDATE SET category_id = excluded.category_id, sure = excluded.sure, guesses = excluded.guesses WHERE sure != 2 OR category_id IS NULL",
+                         (store, name, int(sure and name != ""), ",".join(str(ids[g]) for g in guesses[:3])))
         db.refresh(conn)
 
 
@@ -540,28 +542,44 @@ def remove_rule(id: int, conn: DB):
 
 @app.get("/api/payees")
 def payees(conn: DB):
-    """Payees to check: some payment has no category, or AI only guessed."""
+    """Payees to check: some payment has no category, or AI only guessed. Each comes with its three likeliest categories."""
     waiting, found = db.unsorted(conn), []
     _, said = db.sorted_payees(conn, {r["merchant"] for payments in waiting.values() for r in payments})
+    timed = conn.execute("SELECT * FROM rules WHERE words = '' ORDER BY id DESC").fetchall()
+    common = [r["id"] for r in conn.execute("SELECT c.id FROM categories c LEFT JOIN transactions t ON t.category_id = c.id GROUP BY c.id ORDER BY count(t.id) DESC, c.id")]
     for store, payments in waiting.items():
-        guess = said.get(store)
-        if guess["sure"] if guess else all(r["category_id"] for r in payments):
+        answer = said.get(store)
+        guess = answer and answer["category_id"]
+        if answer["sure"] if guess else all(r["category_id"] for r in payments):
             continue
-        found.append({"store": store, "name": payments[0]["merchant"], "count": len(payments), "guess": guess and guess["category_id"],
-                      "sgd": sum(r["sgd"] or 0 for r in payments), "last": payments[0]["at"]})
-    return {"payees": sorted(found, key=lambda p: (p["guess"] is not None, -p["count"], -p["sgd"])), "has_ai": bool(db.get(conn, "ai_key")), "error": db.get(conn, "sort_error")}
+        fits = [next((x["category_id"] for x in timed if db.rule_fits(x, r["merchant"], r["at"], r["sgd"])), None) for r in payments]
+        usual, count = Counter(fits).most_common(1)[0]
+        ai_says = [int(g) for g in answer["guesses"].split(",") if g] if answer else []
+        # Most payments at mealtimes comes first, then AI, and your most used categories fill what's left.
+        ranked = dict.fromkeys([usual if count * 2 > len(fits) else None, guess, *ai_says, *common])
+        found.append({
+            "store": store, "name": payments[0]["merchant"], "count": len(payments), "guess": guess, "asked": bool(guess or ai_says),
+            "guesses": [id for id in ranked if id in common][:3], "how": describe(payments)["how"],
+            "sgd": sum((r["sgd"] or 0) * (-1 if r["kind"] == "refund" else 1) for r in payments),
+            "payments": [{k: r[k] for k in ("merchant", "at", "cents", "currency", "sgd", "kind", "note")} for r in payments[:6]]})
+    return {"payees": sorted(found, key=lambda p: -p["sgd"]), "has_ai": bool(db.get(conn, "ai_key")), "error": db.get(conn, "sort_error")}
 
 
 class Payee(BaseModel):
     store: str = Field(min_length=1, max_length=300)
-    category_id: int
+    category_id: int | None = None
+    undo: bool = False  # back to AI's guess, which is category_id then
 
 
 @app.put("/api/payees")
 def save_payee(body: Payee, conn: DB):
+    if not body.category_id and not body.undo:
+        raise HTTPException(400, "Pick a category.")
     try:
         with db.write(conn):
-            conn.execute("INSERT OR REPLACE INTO payees VALUES (?, ?, 2)", (body.store, body.category_id))
+            conn.execute("INSERT INTO payees (store, category_id, sure) VALUES (?, ?, ?) ON CONFLICT (store) DO UPDATE SET category_id = excluded.category_id, sure = excluded.sure",
+                         (body.store, body.category_id, 0 if body.undo else 2))
+            conn.execute("DELETE FROM payees WHERE store = ? AND category_id IS NULL AND guesses = ''", (body.store,))  # nothing left to remember
             db.refresh(conn)
     except sqlite3.IntegrityError:
         raise HTTPException(400, "Pick a category.")

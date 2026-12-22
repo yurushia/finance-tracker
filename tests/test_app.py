@@ -583,7 +583,7 @@ def ai_sort(web):
 
 
 def test_ai_sorts_payees(conn, web, monkeypatch):
-    said, calls = {"ZZ BARBER": ("Health", True), "ZZ STALL": ("Food", False), "ZZ LUNCH": ("Games", False), "ZZ PERSON": ("", False)}, []
+    said, calls = {"ZZ BARBER": ("Health", True, []), "ZZ STALL": ("Food", False, []), "ZZ LUNCH": ("Games", False, []), "ZZ PERSON": ("", False, [])}, []
 
     def sort(key, payees, categories, record):
         calls.append(payees)
@@ -610,7 +610,7 @@ def test_ai_sorts_payees(conn, web, monkeypatch):
     ai_sort(web)
     assert category()["ZZ PERSON"] == "Other" and len(calls[1]) == 3  # your answer is kept, and not asked about again
 
-    said["ZZ NEW"] = ("Games", True)
+    said["ZZ NEW"] = ("Games", True, [])
     send(conn, demo.dbs_nets("ZZ NEW", 300, night))
     monkeypatch.setattr(gmail, "fetch", lambda *a, **k: 0)
 
@@ -627,9 +627,9 @@ def test_ai_sorts_payees(conn, web, monkeypatch):
 
 
 def test_ai_sort_answers_are_checked(monkeypatch):
-    reply = ai.SortedList(payees=[{"id": 1, "category": "food", "sure": True}, {"id": 0, "category": "Made up", "sure": True}, {"id": 9, "category": "Food", "sure": True}])
+    reply = ai.SortedList(payees=[{"id": 1, "category": "food", "sure": True, "guesses": ["FOOD", "Made up"]}, {"id": 0, "category": "Made up", "sure": True, "guesses": []}, {"id": 9, "category": "Food", "sure": True, "guesses": []}])
     monkeypatch.setattr(ai, "call", lambda *a, **k: reply)
-    assert [name for name, _ in ai.sort("k", [{}, {}, {}], ["Food"], None)] == ["", "Food", ""]
+    assert [(name, guesses) for name, _, guesses in ai.sort("k", [{}, {}, {}], ["Food"], None)] == [("", []), ("Food", ["Food"]), ("", [])]
 
 
 def payee(web, conn, store, name):
@@ -670,7 +670,7 @@ def test_ai_never_replaces_your_pick(conn, web, monkeypatch):
         asked.append(len(payees))
         if len(asked) == 1:
             assert payee(web, conn, "zz", "Health") == 200  # while AI is still working
-        return [("Food", True)] * len(payees)
+        return [("Food", True, [])] * len(payees)
 
     monkeypatch.setattr(ai, "sort", sort)
     app.sorting.acquire()
@@ -717,7 +717,7 @@ def test_a_failed_sort_is_shown_and_holds_up_nothing(conn, web, monkeypatch):
     app.check_gmail()
     assert web.get("/api/payees").json()["error"] == "The AI key was rejected."
     assert db.get(conn, "sync_error") == ""  # the sync itself worked
-    monkeypatch.setattr(ai, "sort", lambda key, payees, *a: [("", False)] * len(payees))
+    monkeypatch.setattr(ai, "sort", lambda key, payees, *a: [("", False, [])] * len(payees))
     ai_sort(web)
     assert web.get("/api/payees").json()["error"] == ""
 
@@ -734,7 +734,7 @@ def test_one_bad_batch_does_not_end_the_sort(conn, web, monkeypatch):
         assert web.get("/api/payees/sort").json()["total"] == 70
         if len(calls) in bad:
             raise ValueError("The AI took too long to answer.")
-        return [("Games", True)] * len(payees)
+        return [("Games", True, [])] * len(payees)
 
     monkeypatch.setattr(ai, "sort", sort)
     state = ai_sort(web)
@@ -752,3 +752,42 @@ def test_one_bad_batch_does_not_end_the_sort(conn, web, monkeypatch):
     monkeypatch.setattr(ai, "sort", lambda *a: 1 / 0)
     assert "log" in ai_sort(web)["error"]  # and an unexpected failure doesn't leave it stuck
     assert not app.sorting.locked()
+
+
+def test_three_guesses_pick_and_undo(conn, web, monkeypatch):
+    id = lambda name: conn.execute("SELECT id FROM categories WHERE name = ?", (name,)).fetchone()[0]
+    noon = MON.replace(hour=12, minute=0)
+    send(conn, demo.dbs_nets("PAL", 900, noon), demo.dbs_nets("PAL", 800, noon.replace(minute=5)), demo.dbs_nets("PAL", 9000, NIGHT), demo.dbs_nets("PERSON", 7000, NIGHT))
+    listed = lambda: {p["name"]: p for p in web.get("/api/payees").json()["payees"]}
+    assert list(listed()) == ["PERSON"]  # PAL is mostly lunches, so it's Food already
+    assert len(set(listed()["PERSON"]["guesses"])) == 3 and not listed()["PERSON"]["asked"]  # three buttons even without AI
+
+    said = {"PAL": ("Friends & family", False, ["Friends & family", "Transfer", "Food"]), "PERSON": ("Transfer", False, ["Transfer", "Friends & family", "Health"])}
+    monkeypatch.setattr(ai, "sort", lambda key, payees, *a: [said[p["payee"]] for p in payees])
+    db.put(conn, "ai_key", "k")
+    ai_sort(web)
+    assert listed()["PAL"]["guesses"] == [id("Food"), id("Friends & family"), id("Transfer")]  # most of its payments are at lunch
+    assert listed()["PERSON"]["guesses"] == [id("Transfer"), id("Friends & family"), id("Health")]
+    assert [p["at"][11:] for p in listed()["PAL"]["payments"]] == ["22:45", "12:05", "12:00"]
+    assert list(listed()) == ["PAL", "PERSON"]  # largest total first
+
+    before = by_payee(conn)
+    assert before["PERSON"] == "Transfer" and rows(conn)[-1]["kind"] == "spend"  # the category still counts as spending
+    payee(web, conn, "person", "Health")
+    assert by_payee(conn)["PERSON"] == "Health" and "PERSON" not in listed()
+    assert web.put("/api/payees", json={"store": "person", "category_id": id("Transfer"), "undo": True}).status_code == 200
+    assert by_payee(conn) == before and listed()["PERSON"]["guesses"][2] == id("Health")  # AI's guesses are still there
+    assert web.put("/api/payees", json={"store": "person"}).status_code == 400
+
+    web.delete(f"/api/categories/{id('Transfer')}")
+    assert len(listed()["PERSON"]["guesses"]) == 3  # a deleted category isn't offered
+    db.setup()
+    assert not conn.execute("SELECT 1 FROM categories WHERE name = 'Transfer'").fetchone()  # and stays deleted
+
+
+def test_new_categories_reach_an_older_database(conn):
+    conn.executescript("ALTER TABLE payees DROP COLUMN guesses; DELETE FROM categories WHERE name IN ('Friends & family', 'Transfer'); INSERT INTO categories (name, icon) VALUES ('Friends & Family', 'heart');"
+                       "INSERT INTO payees VALUES ('zz', 1, 2)")
+    db.setup()
+    assert conn.execute("SELECT count(*) FROM categories WHERE name IN ('friends & family', 'transfer')").fetchone()[0] == 2  # your own one isn't doubled
+    assert tuple(conn.execute("SELECT * FROM payees").fetchone()) == ("zz", 1, 2, "")
