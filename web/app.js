@@ -240,13 +240,30 @@ const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const dayText = d => ({ '01234': 'Weekdays', '56': 'Weekends', '0123456': 'Every day' })[d] || [...d].map(n => DAYS[n]).join(', ');
 const CAT_ICONS = ['food', 'cart', 'bus', 'bag', 'film', 'game', 'bill', 'heart', 'home', 'plane', 'gift', 'book', 'dots'];
 
+async function watchSort() {
+  const button = $('[data-sort]'), status = $('#sorting');
+  for (let seen = false; button?.isConnected; await new Promise(r => setTimeout(r, 1000))) {
+    const r = await api('payees/sort').catch(() => null);
+    if (!r || !button.isConnected) continue;
+    button.disabled = r.running;
+    if (!r.running) {
+      if (!seen) return;
+      toast(r.error ? 'AI sorting had a problem. The reason is above the list.' : 'AI sorting finished.');
+      return render();
+    }
+    seen = true;
+    status.hidden = false;
+    status.innerHTML = h`<progress max="${r.total || 1}" value="${r.done}" aria-label="AI sorting"></progress>${r.total ? `Checked ${r.done} of ${plural(r.total, 'payee')}.` : 'Starting.'} You can leave this page while it runs.`;
+  }
+}
+
 async function categories() {
   const [{ rules }, check] = await Promise.all([api('categories'), api('payees')]), cat = id => cats.find(c => c.id === id);
   const ruleRow = r => h`<div class="item"><span class="badge">${icon(cat(r.category_id).icon)}</span><span class="who"><b class="wrap">${r.words || `${dayText(r.days)}, ${r.start} to ${r.stop}${r.low || r.high ? `, ${r.high ? `${cash(r.low)} to ${cash(r.high)}` : `from ${cash(r.low)}`}` : ''}`}</b><span class="quiet small">goes to ${cat(r.category_id).name}</span></span><button data-rule="${r.id}">Edit</button></div>`;
   const words = rules.filter(r => r.words), times = rules.filter(r => !r.words);
   return [h`<header class="top"><h1>Categories</h1><button data-cat="0">${icon('plus')}Category</button><button class="main" data-rule="0">${icon('plus')}Rule</button></header>
     ${(check.payees.length > 0 || check.has_ai) && h`<section class="card"><header><h2>Payees to check</h2>${check.has_ai && h`<button data-sort>Sort with AI</button>`}</header>
-      <p class="quiet small">${check.payees.length ? h`These have no category, or AI is only guessing. Pick one and all their payments follow, future ones too. If one is your own account, add it in <a href="#settings">Settings</a> instead.` : 'Every payee has a category.'}${!check.has_ai && ' With an AI key in Settings, AI can sort the ones it recognises.'}</p>${check.has_ai && check.error && h`<p class="small bad">The last AI sort stopped: ${check.error}</p>`}
+      <p class="quiet small">${check.payees.length ? h`These have no category, or AI is only guessing. Pick one and all their payments follow, future ones too. If one is your own account, add it in <a href="#settings">Settings</a> instead.` : 'Every payee has a category.'}${!check.has_ai && ' With an AI key in Settings, AI can sort the ones it recognises.'}</p>${check.has_ai && check.error && h`<p class="small bad">The last AI sort didn’t finish: ${check.error} Press Sort with AI to carry on.</p>`}<p id="sorting" class="small" role="status" hidden></p>
       ${check.payees.slice(0, 15).map(p => h`<div class="item pick"><span class="who"><b>${p.name}</b><span class="quiet small">${plural(p.count, 'payment')} · ${cash(p.sgd)} · last ${day(p.last, { day: 'numeric', month: 'short' })}${p.guess && ` · AI’s guess: ${cat(p.guess).name}`}</span></span><select data-payee="${p.store}" aria-label="Category for ${p.name}"><option value="">Choose…</option>${cats.map(c => option(c.id, c.name))}</select><button data-keep disabled>Save</button></div>`)}
       ${check.payees.length > 15 && h`<p class="quiet small">${check.payees.length - 15} more after these.</p>`}</section>`}
     <div class="two"><section class="card"><header><h2>Your categories</h2></header>${cats.map(c => h`<div class="item"><span class="badge">${icon(c.icon)}</span><span class="who"><b>${c.name}</b></span><button data-cat="${c.id}">Edit</button></div>`)}</section>
@@ -254,10 +271,8 @@ async function categories() {
     <section class="card stack"><h2>By payee</h2><p class="quiet small">Matches whole words in the payee’s name. If no name matches, a store follows the category most of its payments have. A category you set on a transaction yourself always wins.</p><div>${words.map(ruleRow)}</div></section></div></div>`, () => {
     on('[data-payee]', 'input', s => s.nextElementSibling.disabled = !s.value);
     on('[data-keep]', 'click', b => act(b, async () => { const s = b.previousElementSibling; await api('payees', 'PUT', { store: s.dataset.payee, category_id: +s.value }); toast('Saved. To change it later, edit one of its transactions and tick “Always use this category”.'); await render(); }));
-    on('[data-sort]', 'click', b => confirm('Send your unsorted payees to AI? It gets their names and a few amounts and times, but no account numbers or notes.') && act(b, async () => {
-      b.textContent = 'Sorting…';
-      try { const r = await api('payees/sort', 'POST'); toast(r.left ? `Done. ${plural(r.left, 'payee')} left to check.` : 'Done. Every payee has a category.'); await render(); } finally { b.textContent = 'Sort with AI'; }
-    }));
+    on('[data-sort]', 'click', b => confirm('Send your unsorted payees to AI? It gets their names and a few amounts and times, but no account numbers or notes.') && act(b, async () => { await api('payees/sort', 'POST'); watchSort(); }));
+    watchSort();  // a sort may already be running
     on('[data-cat]', 'click', b => {
       const c = cat(+b.dataset.cat) || { id: 0, name: '', icon: 'dots' };
       form(h`<h2>${c.id ? 'Edit' : 'Add'} category</h2><label>Name<input name="name" required maxlength="40" value="${c.name}"></label>

@@ -35,6 +35,7 @@ syncing = threading.Lock()  # one Gmail sync at a time
 progress = {"running": False, "done": 0, "total": 0, "added": 0, "error": ""}
 working = threading.Lock()  # one import at a time
 sorting = threading.Lock()  # one AI sort at a time, apart from "working" so that a slow AI holds up nothing else
+sorter = {"running": False, "done": 0, "total": 0}
 signing_in = threading.Lock()
 
 
@@ -58,21 +59,45 @@ def describe(payments):
 
 
 def sort_payees(conn, again=False):
-    """Ask AI which category each payee belongs to. Each is asked about once, unless you ask again."""
-    with sorting:
+    """Ask AI which category each payee belongs to. Each is asked about once, unless you ask again. The caller holds the sorting lock, and this releases it."""
+    error = ""
+    try:
+        sorter.update(running=True, done=0, total=0)
         payments = db.unsorted(conn)
-        if again:
-            known = {store for store, p in db.sorted_payees(conn, [])[1].items() if p["sure"] == 2}
-        else:
-            known = {r["store"] for r in conn.execute("SELECT store FROM payees")}
-        todo = [(store, some) for store, some in payments.items() if store not in known]
+        asked = {r["store"] for r in conn.execute("SELECT store FROM payees")}
+        known = {store for store, p in db.sorted_payees(conn, [])[1].items() if p["sure"] == 2} if again else asked
+        # New ones first, so that after a problem the next try carries on instead of starting over.
+        todo = sorted(((store, some) for store, some in payments.items() if store not in known), key=lambda x: x[0] in asked)
+        sorter["total"], failed = len(todo), 0
+        for i in range(0, len(todo), 20):
+            some, began, problem = todo[i:i + 20], time.time(), ""
+            try:
+                sort_batch(conn, some)
+                failed = 0
+            except ValueError as e:  # skip these, but two in a row means the AI isn't working
+                problem = error = str(e)
+                failed += 1
+            sorter["done"] = i + len(some)
+            print(f"AI sort: {sorter['done']} of {len(todo)} payees, {time.time() - began:.0f} s. {problem}", flush=True)
+            if failed == 2:
+                break
+    except Exception as problem:
+        print("AI sort failed:", repr(problem), flush=True)
+        error = "Something went wrong. The server's log has the details."
+    finally:
         try:
-            for i in range(0, len(todo), 50):
-                sort_batch(conn, todo[i:i + 50])
-        except ValueError as problem:
-            db.put(conn, "sort_error", problem)
-            raise
-        db.put(conn, "sort_error", "")
+            db.put(conn, "sort_error", error)
+        finally:
+            sorter["running"] = False
+            sorting.release()
+
+
+def sort_in_background():
+    conn = db.connect()
+    try:
+        sort_payees(conn, again=True)
+    finally:
+        conn.close()
 
 
 def sort_batch(conn, some):
@@ -125,11 +150,8 @@ def check_gmail():
                 progress["error"] = str(problem)
             with working:
                 read_waiting(conn)  # even after an error, for the emails that did arrive
-            if db.get(conn, "ai_sort") == "1" and db.get(conn, "ai_key"):
-                try:
-                    sort_payees(conn)
-                except ValueError:  # kept for the Categories page, and the next sync tries again
-                    pass
+            if db.get(conn, "ai_sort") == "1" and db.get(conn, "ai_key") and sorting.acquire(blocking=False):
+                sort_payees(conn)
             db.put(conn, "sync_error", progress["error"])
             if not progress["error"]:
                 db.put(conn, "last_sync", db.now().isoformat())
@@ -550,11 +572,21 @@ def save_payee(body: Payee, conn: DB):
 def sort_now(conn: DB):
     if not db.get(conn, "ai_key"):
         raise HTTPException(400, "Add an AI key in Settings first.")
+    if not sorting.acquire(blocking=False):
+        raise HTTPException(409, "AI is already sorting.")
     try:
-        sort_payees(conn, again=True)
-    except ValueError as problem:
-        raise HTTPException(502, str(problem))
-    return {"left": len(payees(conn)["payees"])}
+        sorter.update(running=True, done=0, total=0)
+        threading.Thread(target=sort_in_background, daemon=True).start()
+    except BaseException:
+        sorter["running"] = False
+        sorting.release()
+        raise
+    return {}
+
+
+@app.get("/api/payees/sort")
+def sort_progress(conn: DB):
+    return {**sorter, "error": db.get(conn, "sort_error")}
 
 
 # --- Emails and templates ---

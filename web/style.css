@@ -165,3 +165,4 @@ dialog footer .danger { margin-right: auto; }
 .chip button { width: 40px; min-height: 40px; padding: 0; flex: none; border: 0; background: none; font-size: 1.2rem; color: var(--quiet); }
 .chip button:hover { color: var(--bad); }
 @media (max-width: 600px) { .pick { flex-wrap: wrap; } .pick .who { flex-basis: 100%; } .item.pick .who .small { white-space: normal; } .item.pick select { flex: 1; max-width: none; } }
+#sorting progress { display: block; width: 100%; margin-bottom: 4px; accent-color: var(--accent); }

@@ -69,13 +69,17 @@ class SortedList(BaseModel):
 def call(key, record, **request):
     """One request to the model. Raises ValueError with a reason a person can read. record(input, output) logs the tokens."""
     try:
-        reply = anthropic.Anthropic(api_key=key, timeout=120).messages.parse(model=MODEL, output_config={"effort": "low"}, **request)
+        reply = anthropic.Anthropic(api_key=key, timeout=60, max_retries=1).messages.parse(model=MODEL, output_config={"effort": "low"}, **request)
     except anthropic.AuthenticationError:
         raise ValueError("The AI key was rejected. Check it in Settings.")
     except anthropic.RateLimitError:
         raise ValueError("The AI is over its rate limit. Try again later.")
     except anthropic.APIStatusError as e:
-        raise ValueError(f"The AI service returned an error ({e.status_code}).")
+        detail = e.body.get("error") if isinstance(e.body, dict) else None  # says so when your credit has run out, for example
+        reason = str(detail.get("message", ""))[:200] if isinstance(detail, dict) else ""
+        raise ValueError(f"The AI service returned an error ({e.status_code}). {reason}".strip())
+    except anthropic.APITimeoutError:
+        raise ValueError("The AI took too long to answer.")
     except anthropic.APIConnectionError:
         raise ValueError("Couldn't reach the AI service.")
     except ValidationError:

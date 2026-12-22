@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import urllib.error
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -572,6 +573,15 @@ def test_upgrading_an_older_database(conn):
     assert conn.execute("SELECT count(*) FROM rules WHERE low = 500 AND high = 2000 AND words = ''").fetchone()[0] == 2
 
 
+def ai_sort(web):
+    assert web.post("/api/payees/sort").status_code == 200
+    for _ in range(500):
+        if not (state := web.get("/api/payees/sort").json())["running"]:
+            return state
+        time.sleep(0.01)
+    raise AssertionError("still sorting")
+
+
 def test_ai_sorts_payees(conn, web, monkeypatch):
     said, calls = {"ZZ BARBER": ("Health", True), "ZZ STALL": ("Food", False), "ZZ LUNCH": ("Games", False), "ZZ PERSON": ("", False)}, []
 
@@ -586,18 +596,18 @@ def test_ai_sorts_payees(conn, web, monkeypatch):
     assert web.post("/api/payees/sort").status_code == 400  # no key
     db.put(conn, "ai_key", "k")
     conn.execute("UPDATE transactions SET note = 'private'")
-    left = web.post("/api/payees/sort").json()["left"]
+    ai_sort(web)
     category = lambda: {r["merchant"]: r["category"] for r in rows(conn)}
     # Sure beats the lunch rule, a guess only fills a gap, and a payee rule is never sent to AI at all.
     assert category() == {"ZZ BARBER": "Health", "ZZ STALL": "Food", "ZZ LUNCH": "Food", "ZZ KOPITIAM": "Food", "ZZ PERSON": None}
     assert len(calls[0]) == 4 and not any(x in str(calls) for x in ("9876", "1234", "private"))
     waiting = web.get("/api/payees").json()["payees"]
-    assert left == len(waiting) == 3 and "zz barber" not in {p["store"] for p in waiting}
+    assert len(waiting) == 3 and "zz barber" not in {p["store"] for p in waiting}
 
     other = next(c["id"] for c in web.get("/api/categories").json()["categories"] if c["name"] == "Other")
     assert web.put("/api/payees", json={"store": "zz person", "category_id": other}).status_code == 200
     assert web.put("/api/payees", json={"store": "zz person", "category_id": 999}).status_code == 400
-    web.post("/api/payees/sort")
+    ai_sort(web)
     assert category()["ZZ PERSON"] == "Other" and len(calls[1]) == 3  # your answer is kept, and not asked about again
 
     said["ZZ NEW"] = ("Games", True)
@@ -663,10 +673,11 @@ def test_ai_never_replaces_your_pick(conn, web, monkeypatch):
         return [("Food", True)] * len(payees)
 
     monkeypatch.setattr(ai, "sort", sort)
+    app.sorting.acquire()
     app.sort_payees(db.connect(), again=True)
     assert by_payee(conn) == {"ZZ": "Health"}
     web.delete(f"/api/categories/{conn.execute('SELECT category_id FROM payees').fetchone()[0]}")
-    web.post("/api/payees/sort")  # that pick is gone, so AI may answer again
+    ai_sort(web)  # that pick is gone, so AI may answer again
     assert asked == [1, 1] and by_payee(conn) == {"ZZ": "Food"}
 
 
@@ -707,5 +718,37 @@ def test_a_failed_sort_is_shown_and_holds_up_nothing(conn, web, monkeypatch):
     assert web.get("/api/payees").json()["error"] == "The AI key was rejected."
     assert db.get(conn, "sync_error") == ""  # the sync itself worked
     monkeypatch.setattr(ai, "sort", lambda key, payees, *a: [("", False)] * len(payees))
-    web.post("/api/payees/sort")
+    ai_sort(web)
     assert web.get("/api/payees").json()["error"] == ""
+
+
+def test_one_bad_batch_does_not_end_the_sort(conn, web, monkeypatch):
+    names = [f"QQ{chr(65 + i // 26)}{chr(65 + i % 26)}" for i in range(70)]
+    send(conn, *(demo.dbs_nets(n, 3500, NIGHT) for n in names))
+    db.put(conn, "ai_key", "k")
+    bad, calls = {2}, []
+
+    def sort(key, payees, categories, record):
+        calls.append([p["payee"] for p in payees])
+        assert web.post("/api/payees/sort").status_code == 409  # a second press doesn't queue another run
+        assert web.get("/api/payees/sort").json()["total"] == 70
+        if len(calls) in bad:
+            raise ValueError("The AI took too long to answer.")
+        return [("Games", True)] * len(payees)
+
+    monkeypatch.setattr(ai, "sort", sort)
+    state = ai_sort(web)
+    assert (state["done"], state["error"], len(calls)) == (70, "The AI took too long to answer.", 4)
+    skipped, bad = calls[1], set()
+    assert {n for n, c in by_payee(conn).items() if not c} == set(skipped)
+    calls.clear()
+    assert ai_sort(web)["error"] == "" and set(calls[0]) == set(skipped)  # the missed ones go first
+    assert set(by_payee(conn).values()) == {"Games"}
+
+    calls.clear()
+    monkeypatch.setattr(ai, "sort", lambda *a: calls.append(1) or (_ for _ in ()).throw(ValueError("No credit.")))
+    assert ai_sort(web)["error"] == "No credit." and len(calls) == 2  # gives up when nothing works
+
+    monkeypatch.setattr(ai, "sort", lambda *a: 1 / 0)
+    assert "log" in ai_sort(web)["error"]  # and an unexpected failure doesn't leave it stuck
+    assert not app.sorting.locked()
