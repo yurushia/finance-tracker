@@ -241,13 +241,23 @@ const dayText = d => ({ '01234': 'Weekdays', '56': 'Weekends', '0123456': 'Every
 const CAT_ICONS = ['food', 'cart', 'bus', 'bag', 'film', 'game', 'bill', 'heart', 'home', 'plane', 'gift', 'book', 'dots'];
 
 async function categories() {
-  const { rules } = await api('categories'), cat = id => cats.find(c => c.id === id);
-  const ruleRow = r => h`<div class="item"><span class="badge">${icon(cat(r.category_id).icon)}</span><span class="who"><b class="wrap">${r.words || `${dayText(r.days)}, ${r.start} to ${r.stop}`}</b><span class="quiet small">goes to ${cat(r.category_id).name}</span></span><button data-rule="${r.id}">Edit</button></div>`;
+  const [{ rules }, check] = await Promise.all([api('categories'), api('payees')]), cat = id => cats.find(c => c.id === id);
+  const ruleRow = r => h`<div class="item"><span class="badge">${icon(cat(r.category_id).icon)}</span><span class="who"><b class="wrap">${r.words || `${dayText(r.days)}, ${r.start} to ${r.stop}${r.low || r.high ? `, ${r.high ? `${cash(r.low)} to ${cash(r.high)}` : `from ${cash(r.low)}`}` : ''}`}</b><span class="quiet small">goes to ${cat(r.category_id).name}</span></span><button data-rule="${r.id}">Edit</button></div>`;
   const words = rules.filter(r => r.words), times = rules.filter(r => !r.words);
   return [h`<header class="top"><h1>Categories</h1><button data-cat="0">${icon('plus')}Category</button><button class="main" data-rule="0">${icon('plus')}Rule</button></header>
+    ${(check.payees.length > 0 || check.has_ai) && h`<section class="card"><header><h2>Payees to check</h2>${check.has_ai && h`<button data-sort>Sort with AI</button>`}</header>
+      <p class="quiet small">${check.payees.length ? h`These have no category, or AI is only guessing. Pick one and all their payments follow, future ones too. If one is your own account, add it in <a href="#settings">Settings</a> instead.` : 'Every payee has a category.'}${!check.has_ai && ' With an AI key in Settings, AI can sort the ones it recognises.'}</p>${check.has_ai && check.error && h`<p class="small bad">The last AI sort stopped: ${check.error}</p>`}
+      ${check.payees.slice(0, 15).map(p => h`<div class="item pick"><span class="who"><b>${p.name}</b><span class="quiet small">${plural(p.count, 'payment')} · ${cash(p.sgd)} · last ${day(p.last, { day: 'numeric', month: 'short' })}${p.guess && ` · AI’s guess: ${cat(p.guess).name}`}</span></span><select data-payee="${p.store}" aria-label="Category for ${p.name}"><option value="">Choose…</option>${cats.map(c => option(c.id, c.name))}</select><button data-keep disabled>Save</button></div>`)}
+      ${check.payees.length > 15 && h`<p class="quiet small">${check.payees.length - 15} more after these.</p>`}</section>`}
     <div class="two"><section class="card"><header><h2>Your categories</h2></header>${cats.map(c => h`<div class="item"><span class="badge">${icon(c.icon)}</span><span class="who"><b>${c.name}</b></span><button data-cat="${c.id}">Edit</button></div>`)}</section>
     <div class="stack" style="gap:20px"><section class="card stack"><h2>By time</h2><p class="quiet small">Used when no payee rule or habit matches, so a Grab ride at dinner time still counts as transport.</p><div>${times.length ? times.map(ruleRow) : h`<p class="quiet">No time rules.</p>`}</div></section>
     <section class="card stack"><h2>By payee</h2><p class="quiet small">Matches whole words in the payee’s name. If no name matches, a store follows the category most of its payments have. A category you set on a transaction yourself always wins.</p><div>${words.map(ruleRow)}</div></section></div></div>`, () => {
+    on('[data-payee]', 'input', s => s.nextElementSibling.disabled = !s.value);
+    on('[data-keep]', 'click', b => act(b, async () => { const s = b.previousElementSibling; await api('payees', 'PUT', { store: s.dataset.payee, category_id: +s.value }); toast('Saved. To change it later, edit one of its transactions and tick “Always use this category”.'); await render(); }));
+    on('[data-sort]', 'click', b => confirm('Send your unsorted payees to AI? It gets their names and a few amounts and times, but no account numbers or notes.') && act(b, async () => {
+      b.textContent = 'Sorting…';
+      try { const r = await api('payees/sort', 'POST'); toast(r.left ? `Done. ${plural(r.left, 'payee')} left to check.` : 'Done. Every payee has a category.'); await render(); } finally { b.textContent = 'Sort with AI'; }
+    }));
     on('[data-cat]', 'click', b => {
       const c = cat(+b.dataset.cat) || { id: 0, name: '', icon: 'dots' };
       form(h`<h2>${c.id ? 'Edit' : 'Add'} category</h2><label>Name<input name="name" required maxlength="40" value="${c.name}"></label>
@@ -260,10 +270,11 @@ async function categories() {
       form(h`<h2>${r.id ? 'Edit' : 'Add'} rule</h2><label>Go by<select name="by">${option('words', 'Payee')}${option('time', 'Day and time', timed)}</select></label>
         <label data-by="words">Payee words<textarea name="words" rows="3" maxlength="1000">${r.words}</textarea><small>Separate them with commas.</small></label>
         <div data-by="time" class="stack"><div class="days">${DAYS.map((d, i) => h`<label><input type="checkbox" name="day${i}" ${r.days.includes(i) && 'checked'}><span>${d}</span></label>`)}</div>
-          <div class="fields"><label>From<input type="time" name="start" value="${r.start}"></label><label>To<input type="time" name="stop" value="${r.stop}"></label></div></div>
+          <div class="fields"><label>From<input type="time" name="start" value="${r.start}"></label><label>To<input type="time" name="stop" value="${r.stop}"></label>
+          <label>Lowest S$<input name="low" type="number" step="0.01" min="0" inputmode="decimal" value="${r.low ? r.low / 100 : ''}"></label><label>Highest S$<input name="high" type="number" step="0.01" min="0" inputmode="decimal" value="${r.high ? r.high / 100 : ''}"></label></div><small class="quiet">Leave the amounts empty for no limit.</small></div>
         <label>Category<select name="category_id" required>${cats.map(c => option(c.id, c.name, c.id === r.category_id))}</select></label>
         <footer>${r.id > 0 && h`<button type="button" class="danger plain">Delete</button>`}<button type="button" class="cancel">Cancel</button><button class="main">Save</button></footer>`,
-      f => api('rules/' + r.id, 'PUT', { category_id: +f.category_id, words: f.by === 'words' ? f.words : '', start: f.start, stop: f.stop, days: f.by === 'time' ? DAYS.map((_, i) => f['day' + i] ? i : '').join('') : '' }));
+      f => api('rules/' + r.id, 'PUT', { category_id: +f.category_id, words: f.by === 'words' ? f.words : '', start: f.start, stop: f.stop, low: cents(f.low) || 0, high: cents(f.high) || 0, days: f.by === 'time' ? DAYS.map((_, i) => f['day' + i] ? i : '').join('') : '' }));
       const f = $('form', dialog);
       (f.oninput = () => f.querySelectorAll('[data-by]').forEach(x => x.hidden = x.dataset.by !== f.by.value))();
       if (r.id) removable(() => api('rules/' + r.id, 'DELETE'), 'Delete this rule?');
@@ -360,6 +371,7 @@ async function settings() {
       <div class="stack" style="gap:20px"><section class="card stack"><h2>AI for unusual emails</h2><p class="quiet small">Reads emails with a layout the app doesn’t know, using ${s.ai_model} from Anthropic. This month: ${plural(s.ai_calls, 'email')}, about US$${s.ai_cost.toFixed(4)}.</p>
         <label>Anthropic API key<input name="ai_key" type="password" autocomplete="new-password" placeholder="${s.has_ai ? 'Saved. Leave empty to keep it.' : ''}"><small>Optional. Without it, you fill in new layouts yourself.</small></label>
         <label class="check"><input type="checkbox" name="ai_auto" ${s.ai_auto && 'checked'}>Learn new layouts with AI without asking me</label>
+        <label class="check"><input type="checkbox" name="ai_sort" ${s.ai_sort && 'checked'}>Sort new payees into categories with AI after each sync</label>
         ${s.has_ai && h`<div><button type="button" class="danger" data-forget="ai_key">Remove key</button></div>`}</section>
       <section class="card stack"><h2>My own accounts</h2><p class="quiet small">Accounts your banks email you about are recognised automatically. Transfers to them don’t count as spending.</p>
         <label>Others that are mine<span class="add"><input id="own" maxlength="100" enterkeyhint="done" autocomplete="off"><button type="button" data-own>Add</button></span><small>Type the last digits, or how the payee’s name starts, and press Enter. It’s saved right away.</small></label><div class="chips" id="chips"></div></section></div></div>

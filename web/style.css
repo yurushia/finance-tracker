@@ -113,6 +113,7 @@ th:last-child, td:last-child { text-align: right; }
 .item:first-child { border-top: 0; }
 .item .who { flex: 1; min-width: 0; }
 .item .who .wrap { white-space: normal; }
+.item select { flex: none; width: 40%; max-width: 180px; }
 .empty { text-align: center; padding: 40px 16px; color: var(--quiet); display: grid; gap: 14px; justify-items: center; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font: .875rem/1.5 system-ui; background: var(--page); border-radius: 12px; padding: 14px; margin: 0; max-height: 260px; overflow: auto; }
 .drop { border: 2px dashed var(--line); border-radius: 16px; padding: 22px; text-align: center; cursor: pointer; display: grid; gap: 4px; justify-items: center; font-weight: 550; }
@@ -163,3 +164,4 @@ dialog footer .danger { margin-right: auto; }
 .chip { display: inline-flex; align-items: center; min-width: 0; overflow-wrap: anywhere; background: var(--tint); border-radius: 12px; padding-left: 14px; font-weight: 550; }
 .chip button { width: 40px; min-height: 40px; padding: 0; flex: none; border: 0; background: none; font-size: 1.2rem; color: var(--quiet); }
 .chip button:hover { color: var(--bad); }
+@media (max-width: 600px) { .pick { flex-wrap: wrap; } .pick .who { flex-basis: 100%; } .item.pick .who .small { white-space: normal; } .item.pick select { flex: 1; max-width: none; } }

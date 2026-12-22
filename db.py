@@ -63,7 +63,8 @@ CATEGORIES = {  # name: (icon, words that put a payment here)
     "Health": ("heart", "guardian, watsons, unity, clinic, dental, hospital, polyclinic, pharmacy, gym"),
     "Other": ("dots", ""),
 }
-OWN = "Wise"  # topping up Wise isn't spending: Wise sends its own email when the money is spent
+OWN = "Wise, MariBank, Mari Credit Card"  # moving money there isn't spending: each sends its own email when the money is spent
+MEAL = (500, 2000)  # what a meal costs, in cents: the time alone would make a S$2,000 transfer at noon food
 TIME_RULES = [("Food", "01234", "11:30", "12:30"), ("Food", "01234", "18:00", "19:30")]
 
 
@@ -102,6 +103,19 @@ def setup():
                 conn.execute("INSERT INTO rules (category_id, days, start, stop) SELECT id, ?, ?, ? FROM categories WHERE name = ?", (days, start, stop, name))
             for template in json.loads((HERE / "templates.json").read_text("utf-8")):
                 save_template(conn, template, active=1)
+    # sure: 0 = AI's guess, 1 = AI is sure, 2 = picked by you. No category means AI couldn't tell.
+    conn.execute("CREATE TABLE IF NOT EXISTS payees (store TEXT PRIMARY KEY, category_id INTEGER REFERENCES categories ON DELETE SET NULL, sure INTEGER NOT NULL)")
+    # Added after the first release. low and high are cents in SGD, 0 for no limit.
+    if "low" not in {c["name"] for c in conn.execute("PRAGMA table_info(rules)")}:
+        with write(conn):
+            conn.execute("ALTER TABLE rules ADD COLUMN low INTEGER NOT NULL DEFAULT 0")
+            conn.execute("ALTER TABLE rules ADD COLUMN high INTEGER NOT NULL DEFAULT 0")
+            conn.execute("UPDATE rules SET low = ?, high = ? WHERE words = '' AND category_id = (SELECT id FROM categories WHERE name = 'Food')", MEAL)
+            for r in conn.execute("SELECT id, merchant FROM transactions WHERE ref = '' AND merchant LIKE '%(Mobile No. ending %'").fetchall():
+                conn.execute("UPDATE transactions SET merchant = ?, refkind = ?, ref = ? WHERE id = ?", (*parser.split_ref(r["merchant"]), r["id"]))
+            for r in conn.execute("SELECT id, words FROM rules WHERE words LIKE '%(Mobile No. ending %'").fetchall():
+                conn.execute("UPDATE rules SET words = ? WHERE id = ?", (", ".join(parser.split_ref(w)[0] for w in r["words"].split(",")), r["id"]))
+            refresh(conn)
     conn.close()
 
 
@@ -137,12 +151,50 @@ def is_mine(own, merchant, ref):
     return any(w == ref or re.match(re.escape(w) + r"(?!\w)", merchant, re.I) for w in map(str.strip, own.split(",")) if w)
 
 
-def rule_fits(rule, merchant, at):
+def rule_fits(rule, merchant, at, sgd):
     if rule["words"]:
         return has_word(rule["words"], merchant)
+    if (rule["low"] or rule["high"]) and not (sgd and rule["low"] <= sgd <= (rule["high"] or float("inf"))):
+        return False
     clock, start, stop = at[11:16], rule["start"], rule["stop"]
     inside = start <= clock <= stop if start <= stop else clock >= start or clock <= stop
     return inside and str(datetime.fromisoformat(at).weekday()) in rule["days"]
+
+
+def stores(merchants):
+    """{merchant: store}. Different spellings of one payee share a store."""
+    found = {m: m.casefold() for m in merchants}
+    masked = {s for s in found.values() if " " in s and all(w.endswith("x") for w in s.split())}
+    known = defaultdict(set)
+    for s in set(found.values()) - masked:
+        known[tuple(map(len, s.split()))].add(s)
+    real = {}
+    for s in masked:  # PayNow now hides letters, so "TAX XIXX MEX" is the "TAN XIAO MEI" from before, if only one name fits
+        shape = re.compile(" ".join(re.escape(w.rstrip("x")) + "." * (len(w) - len(w.rstrip("x"))) for w in s.split()))
+        fits = [k for k in known[tuple(map(len, s.split()))] if shape.fullmatch(k)]
+        if len(fits) == 1:
+            real[s] = fits[0]
+    return {m: real.get(s, s) for m, s in found.items()}
+
+
+def sorted_payees(conn, merchants):
+    """({merchant: store}, {store: its row in payees}). An answer saved under a masked name follows it to the full name."""
+    saved = conn.execute("SELECT * FROM payees WHERE category_id IS NOT NULL").fetchall()
+    names = stores([*merchants, *(p["store"] for p in saved)])
+    return names, {names[p["store"]]: p for p in sorted(saved, key=lambda p: (p["sure"], names[p["store"]] == p["store"]))}  # the surest wins
+
+
+def unsorted(conn):
+    """{store: its payments} for each payee that no rule, and no habit of yours, puts in a category."""
+    rows = conn.execute("SELECT * FROM transactions WHERE kind IN ('spend', 'refund') ORDER BY at DESC, id").fetchall()
+    rules = conn.execute("SELECT * FROM rules WHERE words != ''").fetchall()
+    merchants, found = {r["merchant"] for r in rows}, defaultdict(list)
+    names, _ = sorted_payees(conn, merchants)
+    ruled = {names[m] for m in merchants if any(has_word(x["words"], m) for x in rules)}
+    for r in rows:
+        if names[r["merchant"]] not in ruled:
+            found[names[r["merchant"]]].append(r)
+    return {s: some for s, some in found.items() if not usual([r["category_id"] for r in some if r["my_category"]])}
 
 
 def usual(categories):
@@ -175,13 +227,15 @@ def refresh(conn):
     named, timed = [x for x in rules if x["words"]], [x for x in rules if not x["words"]]
 
     def first(some, r):
-        return next((x["category_id"] for x in some if rule_fits(x, r["merchant"], r["at"])), None)
+        return next((x["category_id"] for x in some if rule_fits(x, r["merchant"], r["at"], r["sgd"])), None)
 
     by_name = {r["merchant"]: r for r in rows}
     by_name = {name: first(named, r) for name, r in by_name.items()}  # once per payee, however many payments it has
+    names, answers = sorted_payees(conn, by_name)
+    by_store = {names[name]: category for name, category in by_name.items() if category}  # a rule for one spelling covers them all
     results, picked, seen = [], defaultdict(list), defaultdict(list)
     for r in rows:
-        kind, category, store = r["kind"], r["category_id"], r["merchant"].casefold()
+        kind, category, store = r["kind"], r["category_id"], names[r["merchant"]]
         if not r["my_kind"]:
             to_me = (r["refkind"].lower() in ("a/c", "account") and r["ref"] in accounts) or is_mine(mine, r["merchant"], r["ref"])
             if r["type"] in ("own_transfer", "card_payment"):
@@ -200,11 +254,17 @@ def refresh(conn):
             seen[store].append(category)
         results.append((r, store, kind, category))
     # What you usually file a store under beats the time of day. Your own picks count first. Learned categories never count as evidence.
-    habits = {store: usual(picked[store]) or usual(seen[store]) for store in seen}
+    # Then a payee sorted for sure, because a barber paid at lunchtime isn't food. AI's guesses only fill gaps.
+    def habit(store):
+        p = answers.get(store)
+        sure, guess = (p["category_id"], None) if p and p["sure"] else (None, p and p["category_id"])
+        return (p and p["sure"] == 2 and sure) or usual(picked[store]) or sure or usual(seen[store]), guess
+
+    habits = {store: habit(store) for store in seen}
     changes = []
     for r, store, kind, category in results:
         if kind in ("spend", "refund") and not r["my_category"]:
-            category = by_name[r["merchant"]] or habits[store] or category
+            category = by_name[r["merchant"]] or by_store.get(store) or habits[store][0] or category or habits[store][1]
         if (kind, category) != (r["kind"], r["category_id"]):
             changes.append((kind, category, r["id"]))
     conn.executemany("UPDATE transactions SET kind = ?, category_id = ? WHERE id = ?", changes)

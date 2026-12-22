@@ -26,7 +26,7 @@ AMOUNT = r"\d[\d,]*(?:\.\d{1,2})?"
 CURRENCY = r"(?:S\$|US\$|\$|¥|€|£|[A-Z]{3})"
 FIELDS = {"amount": AMOUNT, "currency": CURRENCY, "date": DATE, "time": TIME, "account": r"[\dXx*-]*\d{3,}", "merchant": r"[^\n]+?", "home": AMOUNT}  # home: what a foreign payment cost in SGD
 # "(UEN ending X123)" or "A/C ending 5678" after a name: who it is, not part of the name.
-REF = r"\s*\(?(?P<refkind>[A-Za-z/]+) ending (?P<ref>\w+)\)?"
+REF = r"\s*\(?(?P<refkind>Mobile No\.|[A-Za-z/]+) ending (?P<ref>\w+)\)?"
 
 # Words that change what an email means. A template only fits emails that have the same ones.
 _MEANING = re.compile(r"\b(declin\w*|unsuccessful\w*|fail\w*|reject\w*|revers\w*|refund\w*|receiv\w*|cancel\w*|pending)\b", re.I)
@@ -302,14 +302,17 @@ def apply(template, mail):
         clock = parse_time(got["time"])
     if (got.get("date") and not day) or (got.get("time") and not clock):
         return None
+    refkind, ref = got["refkind"] or "", got["ref"] or ""
+    if not ref:  # older templates don't know every wording
+        merchant, refkind, ref = split_ref(merchant)
     return {
         "type": template["type"],
         "cents": parse_cents(got["amount"]),
         "currency": clean_currency(got.get("currency")),
         "sgd": parse_cents(got["home"]) if got.get("home") else None,
         "merchant": merchant,
-        "refkind": got["refkind"] or "",
-        "ref": got["ref"] or "",
+        "refkind": refkind,
+        "ref": ref,
         "account": got.get("account") or "",
         "at": when(day, clock, mail["received"]),
     }

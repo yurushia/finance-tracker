@@ -541,3 +541,171 @@ def test_ai_answer_without_a_payee(kind, payee, result):
     else:  # money may have left, so you decide
         with pytest.raises(ValueError):
             ai.check(said, mail)
+
+
+def test_masked_names_find_the_full_one():
+    names = ["TAN XIAO MEI", "TAX XIXX MEX", "LIM AH KOW", "LIN AH KEE", "LIX AX KXX", "FOX"]
+    found = db.stores(names)
+    assert {found[n] for n in names[:2]} == {"tan xiao mei"}
+    assert found["LIX AX KXX"] == "lix ax kxx"  # two people fit, so neither is chosen
+    assert found["FOX"] == "fox"
+
+
+def test_meal_times_need_a_meal_price(conn, web):
+    lunch = lambda name, cents: demo.dbs_nets(name, cents, MON)
+    send(conn, lunch("ZZ A", 499), lunch("ZZ B", 500), lunch("ZZ C", 2000), lunch("ZZ D", 2001))
+    assert [r["category"] for r in rows(conn)] == [None, "Food", "Food", None]
+    rule = next(r for r in web.get("/api/categories").json()["rules"] if r["start"] == "11:30")
+    assert (rule["low"], rule["high"]) == (500, 2000)
+    assert web.put(f"/api/rules/{rule['id']}", json={**rule, "low": 0, "high": 0}).status_code == 200
+    assert [r["category"] for r in rows(conn)] == ["Food"] * 4
+    assert web.put(f"/api/rules/{rule['id']}", json={**rule, "low": 900, "high": 100}).status_code == 400
+
+
+def test_upgrading_an_older_database(conn):
+    send(conn, demo.dbs_nets("ZZ", 200000, MON))
+    conn.executescript("ALTER TABLE rules DROP COLUMN low; ALTER TABLE rules DROP COLUMN high; DROP TABLE payees;"
+                       "UPDATE transactions SET category_id = (SELECT id FROM categories WHERE name = 'Food')")
+    db.setup()
+    db.setup()  # a second start changes nothing
+    assert rows(conn)[0]["category"] is None
+    assert conn.execute("SELECT count(*) FROM rules WHERE low = 500 AND high = 2000 AND words = ''").fetchone()[0] == 2
+
+
+def test_ai_sorts_payees(conn, web, monkeypatch):
+    said, calls = {"ZZ BARBER": ("Health", True), "ZZ STALL": ("Food", False), "ZZ LUNCH": ("Games", False), "ZZ PERSON": ("", False)}, []
+
+    def sort(key, payees, categories, record):
+        calls.append(payees)
+        return [said[p["payee"]] for p in payees]
+
+    monkeypatch.setattr(ai, "sort", sort)
+    night = MON.replace(hour=22)
+    send(conn, demo.dbs_nets("ZZ BARBER", 1500, MON), demo.dbs_nets("ZZ STALL", 300, night), demo.dbs_nets("ZZ LUNCH", 700, MON),
+         demo.dbs_nets("ZZ KOPITIAM", 700, night), demo.dbs_transfer("PAYNOW", "ZZ PERSON (MOBILE ending 9876)", 3500, night))
+    assert web.post("/api/payees/sort").status_code == 400  # no key
+    db.put(conn, "ai_key", "k")
+    conn.execute("UPDATE transactions SET note = 'private'")
+    left = web.post("/api/payees/sort").json()["left"]
+    category = lambda: {r["merchant"]: r["category"] for r in rows(conn)}
+    # Sure beats the lunch rule, a guess only fills a gap, and a payee rule is never sent to AI at all.
+    assert category() == {"ZZ BARBER": "Health", "ZZ STALL": "Food", "ZZ LUNCH": "Food", "ZZ KOPITIAM": "Food", "ZZ PERSON": None}
+    assert len(calls[0]) == 4 and not any(x in str(calls) for x in ("9876", "1234", "private"))
+    waiting = web.get("/api/payees").json()["payees"]
+    assert left == len(waiting) == 3 and "zz barber" not in {p["store"] for p in waiting}
+
+    other = next(c["id"] for c in web.get("/api/categories").json()["categories"] if c["name"] == "Other")
+    assert web.put("/api/payees", json={"store": "zz person", "category_id": other}).status_code == 200
+    assert web.put("/api/payees", json={"store": "zz person", "category_id": 999}).status_code == 400
+    web.post("/api/payees/sort")
+    assert category()["ZZ PERSON"] == "Other" and len(calls[1]) == 3  # your answer is kept, and not asked about again
+
+    said["ZZ NEW"] = ("Games", True)
+    send(conn, demo.dbs_nets("ZZ NEW", 300, night))
+    monkeypatch.setattr(gmail, "fetch", lambda *a, **k: 0)
+
+    def sync():
+        app.syncing.acquire()
+        app.check_gmail()
+
+    sync()
+    assert len(calls) == 2  # not without asking
+    db.put(conn, "ai_sort", 1)
+    sync()
+    sync()
+    assert [p["payee"] for p in calls[2]] == ["ZZ NEW"] and len(calls) == 3 and category()["ZZ NEW"] == "Games"
+
+
+def test_ai_sort_answers_are_checked(monkeypatch):
+    reply = ai.SortedList(payees=[{"id": 1, "category": "food", "sure": True}, {"id": 0, "category": "Made up", "sure": True}, {"id": 9, "category": "Food", "sure": True}])
+    monkeypatch.setattr(ai, "call", lambda *a, **k: reply)
+    assert [name for name, _ in ai.sort("k", [{}, {}, {}], ["Food"], None)] == ["", "Food", ""]
+
+
+def payee(web, conn, store, name):
+    id = conn.execute("SELECT id FROM categories WHERE name = ?", (name,)).fetchone()[0]
+    return web.put("/api/payees", json={"store": store, "category_id": id}).status_code
+
+
+def by_payee(conn):
+    return {r["merchant"]: r["category"] for r in rows(conn)}
+
+
+NIGHT = MON.replace(hour=22)
+
+
+def test_a_rule_reaches_the_masked_name(conn, web):
+    send(conn, demo.dbs_nets("TAN XIAO MEI", 3500, NIGHT), demo.dbs_nets("TAX XIXX MEX", 3600, NIGHT))
+    t, food = rows(conn)[0], conn.execute("SELECT id FROM categories WHERE name = 'Food'").fetchone()[0]
+    web.put(f"/api/transactions/{t['id']}", json={"merchant": "TAN XIAO MEI", "cents": 3500, "currency": "SGD", "at": t["at"], "kind": "spend", "category_id": food, "always": True})
+    assert by_payee(conn) == {"TAN XIAO MEI": "Food", "TAX XIXX MEX": "Food"}
+
+
+def test_a_pick_follows_a_masked_name_to_the_full_one(conn, web):
+    send(conn, demo.dbs_nets("LIX AX KXX", 3500, NIGHT))
+    assert payee(web, conn, "lix ax kxx", "Health") == 200
+    send(conn, demo.dbs_nets("LIM AH KOW", 900, NIGHT))
+    assert by_payee(conn) == {"LIX AX KXX": "Health", "LIM AH KOW": "Health"}
+    assert web.get("/api/payees").json()["payees"] == []
+    payee(web, conn, "lim ah kow", "Games")  # a newer pick on the full name wins
+    assert set(by_payee(conn).values()) == {"Games"}
+
+
+def test_ai_never_replaces_your_pick(conn, web, monkeypatch):
+    send(conn, demo.dbs_nets("ZZ", 3500, NIGHT))
+    db.put(conn, "ai_key", "k")
+    asked = []
+
+    def sort(key, payees, categories, record):
+        asked.append(len(payees))
+        if len(asked) == 1:
+            assert payee(web, conn, "zz", "Health") == 200  # while AI is still working
+        return [("Food", True)] * len(payees)
+
+    monkeypatch.setattr(ai, "sort", sort)
+    app.sort_payees(db.connect(), again=True)
+    assert by_payee(conn) == {"ZZ": "Health"}
+    web.delete(f"/api/categories/{conn.execute('SELECT category_id FROM payees').fetchone()[0]}")
+    web.post("/api/payees/sort")  # that pick is gone, so AI may answer again
+    assert asked == [1, 1] and by_payee(conn) == {"ZZ": "Food"}
+
+
+def test_price_range_waits_for_the_sgd_amount(conn, web, monkeypatch):
+    monkeypatch.setattr(app, "DEMO", False)
+    monkeypatch.setattr(app.rates, "fill", lambda c: c.execute("UPDATE transactions SET sgd = 1300, estimated = 1 WHERE sgd IS NULL AND currency = 'USD'"))
+    conn.execute("UPDATE rules SET low = 0 WHERE words = ''")  # only a highest amount
+    for name, currency in (("LUNCH", "USD"), ("TV", "TWD")):
+        web.post("/api/transactions", json={"merchant": name, "cents": 1000, "currency": currency, "at": MON.isoformat(), "kind": "spend"})
+    assert by_payee(conn) == {"LUNCH": "Food", "TV": None}
+
+
+def test_mobile_number_beside_a_payee(conn, web):
+    send(conn, demo.dbs_transfer("PAYNOW", "ZED (Mobile No. ending 8890)", 5000, NIGHT))
+    assert [(r["merchant"], r["ref"], r["kind"]) for r in rows(conn)] == [("ZED", "8890", "spend")]
+    web.put("/api/settings/own", json={"own": ["8890"]})
+    assert rows(conn)[0]["kind"] == "transfer"
+    # A database from before this was understood
+    conn.executescript("ALTER TABLE rules DROP COLUMN low; ALTER TABLE rules DROP COLUMN high; UPDATE transactions SET merchant = 'ZED (Mobile No. ending 8890)', ref = '', kind = 'spend';"
+                       "UPDATE settings SET value = '' WHERE key = 'own'; INSERT INTO rules (category_id, words) VALUES (1, 'other, ZED (Mobile No. ending 8890)')")
+    db.setup()
+    assert [(r["merchant"], r["ref"], r["category"]) for r in rows(conn)] == [("ZED", "8890", "Food")]
+
+
+def test_a_failed_sort_is_shown_and_holds_up_nothing(conn, web, monkeypatch):
+    def sort(*a):
+        assert app.working.acquire(blocking=False)  # teaching and importing can go on
+        app.working.release()
+        raise ValueError("The AI key was rejected.")
+
+    monkeypatch.setattr(ai, "sort", sort)
+    monkeypatch.setattr(gmail, "fetch", lambda *a, **k: 0)
+    db.put(conn, "ai_key", "k")
+    db.put(conn, "ai_sort", 1)
+    send(conn, demo.dbs_nets("ZZ", 3500, NIGHT))
+    app.syncing.acquire()
+    app.check_gmail()
+    assert web.get("/api/payees").json()["error"] == "The AI key was rejected."
+    assert db.get(conn, "sync_error") == ""  # the sync itself worked
+    monkeypatch.setattr(ai, "sort", lambda key, payees, *a: [("", False)] * len(payees))
+    web.post("/api/payees/sort")
+    assert web.get("/api/payees").json()["error"] == ""

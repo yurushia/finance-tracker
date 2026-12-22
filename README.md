@@ -15,7 +15,9 @@ Reads the payment emails your banks send to Gmail and shows where the money went
 The screenshots use made-up data.
 
 - Knows the DBS, MariBank and Wise layouts in `templates.json`. An email with any other layout is flagged on the Emails page, whether it came from Gmail or an imported file. Fill it in yourself, or let a cheap AI model (Claude Haiku) fill it in for you to check. The app saves the layout, so the next one needs neither. A setting lets AI do this without asking.
-- Sorts payments by payee, then by what that store's payments usually are, then by time: weekdays 11:30 to 12:30 and 18:00 to 19:30 count as Food. Change this under Categories.
+- Sorts payments by payee, then by what that store's payments usually are, then by time: weekdays 11:30 to 12:30 and 18:00 to 19:30 count as Food if they cost S$5 to S$20. Change this under Categories.
+- AI can sort the payees it recognises, if you press the button or turn it on in Settings. The rest wait in a short list, where one pick sorts all of a payee's payments.
+- Links names that PayNow now masks, such as TAX XIXX MEX, to the full name from earlier payments.
 - Transfers between your own accounts, including Wise top-ups, don't count as spending.
 - Checks Gmail every hour from 10:00 to 23:00. Change the times in Settings, press Sync now at any time, or scan any past dates from the Emails page.
 - Asks Gmail for emails in batches with a pause in between. If Gmail still says it's too much, the app stops for an hour (longer if it happens again) and then carries on where it stopped.
@@ -61,7 +63,7 @@ Keep it on your home network or behind a VPN such as Tailscale. It uses plain HT
 
 Everything is in `data/`. Back it up with the container stopped, and keep it private: it holds your payment history, email text, Gmail app password and AI key, unencrypted.
 
-Three services are contacted: Gmail, Anthropic (the text of emails no layout fits, only if you add a key, and only when you press the button or turn on the setting) and frankfurter.dev (a currency code and a date, for estimates).
+Three services are contacted: Gmail, Anthropic (the text of emails no layout fits, only if you add a key, and only when you press the button or turn on the setting; and, to sort payees, their names with a few amounts and times) and frankfurter.dev (a currency code and a date, for estimates).
 
 Forgot the password? Run this, then open the app and choose a new one:
 

@@ -34,13 +34,59 @@ SPENT = "CASE kind WHEN 'spend' THEN coalesce(sgd, 0) WHEN 'refund' THEN -coales
 syncing = threading.Lock()  # one Gmail sync at a time
 progress = {"running": False, "done": 0, "total": 0, "added": 0, "error": ""}
 working = threading.Lock()  # one import at a time
+sorting = threading.Lock()  # one AI sort at a time, apart from "working" so that a slow AI holds up nothing else
 signing_in = threading.Lock()
 
 
 # --- Reading emails ---
 
 def ask_ai(conn, mail, names):
-    return ai.extract(db.get(conn, "ai_key"), mail, names, lambda i, o: conn.execute("INSERT INTO ai_calls VALUES (?, ?, ?, ?)", (db.now().isoformat(), ai.MODEL, i, o)))
+    return ai.extract(db.get(conn, "ai_key"), mail, names, tokens(conn))
+
+
+def tokens(conn):
+    return lambda i, o: conn.execute("INSERT INTO ai_calls VALUES (?, ?, ?, ?)", (db.now().isoformat(), ai.MODEL, i, o))
+
+
+def describe(payments):
+    """What AI gets to see of a payee: no account numbers, phone digits or notes."""
+    first = payments[0]
+    how = "card" if first["type"] in ("card_spend", "refund") else {"mobile": "PayNow to a mobile number", "uen": "PayNow to a business"}.get(first["refkind"].lower().split(" ")[0], "QR code or transfer")
+    return {"payee": first["merchant"], "how": how, "payments": len(payments),
+            "amounts": [f"{r['currency']} {r['cents'] / 100:.2f}" for r in payments[:5]],
+            "times": [f"{datetime.fromisoformat(r['at']):%a %H:%M}" for r in payments[:5]]}
+
+
+def sort_payees(conn, again=False):
+    """Ask AI which category each payee belongs to. Each is asked about once, unless you ask again."""
+    with sorting:
+        payments = db.unsorted(conn)
+        if again:
+            known = {store for store, p in db.sorted_payees(conn, [])[1].items() if p["sure"] == 2}
+        else:
+            known = {r["store"] for r in conn.execute("SELECT store FROM payees")}
+        todo = [(store, some) for store, some in payments.items() if store not in known]
+        try:
+            for i in range(0, len(todo), 50):
+                sort_batch(conn, todo[i:i + 50])
+        except ValueError as problem:
+            db.put(conn, "sort_error", problem)
+            raise
+        db.put(conn, "sort_error", "")
+
+
+def sort_batch(conn, some):
+    ids = {r["name"]: r["id"] for r in conn.execute("SELECT * FROM categories")}
+    asked = []
+    for _, payments in some:
+        mine = {name for name, id in ids.items() if any(r["my_category"] and r["category_id"] == id for r in payments)}
+        asked.append(describe(payments) | ({"customer_says": sorted(mine)} if mine else {}))
+    answers = ai.sort(db.get(conn, "ai_key"), asked, list(ids), tokens(conn))
+    with db.write(conn):
+        for (store, _), (name, sure) in zip(some, answers):
+            conn.execute("INSERT INTO payees SELECT ?, (SELECT id FROM categories WHERE name = ?), ? WHERE 1"  # you may have picked one while AI was busy
+                         " ON CONFLICT (store) DO UPDATE SET category_id = excluded.category_id, sure = excluded.sure WHERE sure != 2 OR category_id IS NULL", (store, name, int(sure and name != "")))
+        db.refresh(conn)
 
 
 def read_waiting(conn, status="new", use_ai=None):
@@ -49,13 +95,14 @@ def read_waiting(conn, status="new", use_ai=None):
         use_ai = db.get(conn, "ai_auto") == "1"
     db.process(conn, (lambda mail, names: ask_ai(conn, mail, names)) if use_ai and db.get(conn, "ai_key") else None, status)
     convert(conn)
-    with db.write(conn):
-        db.refresh(conn)
 
 
 def convert(conn):
+    """Fill in missing S$ amounts, then categories, because the time rules look at the S$ amount."""
     if not DEMO:
         rates.fill(conn)
+    with db.write(conn):
+        db.refresh(conn)
 
 
 def check_gmail():
@@ -78,6 +125,11 @@ def check_gmail():
                 progress["error"] = str(problem)
             with working:
                 read_waiting(conn)  # even after an error, for the emails that did arrive
+            if db.get(conn, "ai_sort") == "1" and db.get(conn, "ai_key"):
+                try:
+                    sort_payees(conn)
+                except ValueError:  # kept for the Categories page, and the next sync tries again
+                    pass
             db.put(conn, "sync_error", progress["error"])
             if not progress["error"]:
                 db.put(conn, "last_sync", db.now().isoformat())
@@ -355,7 +407,8 @@ def save(conn, body, old):
             conn.execute("DELETE FROM rules WHERE words = ? COLLATE NOCASE", (word,))
             conn.execute("INSERT INTO rules (category_id, words) VALUES (?, ?)", (body.category_id, word))
         db.refresh(conn)
-    convert(conn)
+    if sgd is None:
+        convert(conn)
     return {"id": id}
 
 
@@ -405,6 +458,8 @@ class Rule(BaseModel):
     days: str = Field(default="", pattern="^[0-6]{0,7}$")
     start: str = Field(default="", pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")
     stop: str = Field(default="", pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")
+    low: Annotated[int, Field(ge=0, lt=10**13)] = 0  # cents in SGD, 0 for no limit
+    high: Annotated[int, Field(ge=0, lt=10**13)] = 0
 
 
 @app.get("/api/categories")
@@ -441,12 +496,14 @@ def save_rule(id: int, body: Rule, conn: DB):
     words = ", ".join(w.strip() for w in body.words.split(",") if w.strip())
     if not words and not (body.days and body.start and body.stop):
         raise HTTPException(400, "Enter some payee words, or pick days and times.")
-    values = (body.category_id, words) + (("", "", "") if words else (body.days, body.start, body.stop))
+    if not words and body.high and body.low > body.high:
+        raise HTTPException(400, "The lowest amount is above the highest.")
+    values = (body.category_id, words) + (("", "", "", 0, 0) if words else (body.days, body.start, body.stop, body.low, body.high))
     with db.write(conn):
         if id:
-            conn.execute("UPDATE rules SET category_id = ?, words = ?, days = ?, start = ?, stop = ? WHERE id = ?", (*values, id))
+            conn.execute("UPDATE rules SET category_id = ?, words = ?, days = ?, start = ?, stop = ?, low = ?, high = ? WHERE id = ?", (*values, id))
         else:
-            conn.execute("INSERT INTO rules (category_id, words, days, start, stop) VALUES (?, ?, ?, ?, ?)", values)
+            conn.execute("INSERT INTO rules (category_id, words, days, start, stop, low, high) VALUES (?, ?, ?, ?, ?, ?, ?)", values)
         db.refresh(conn)
     return {}
 
@@ -457,6 +514,47 @@ def remove_rule(id: int, conn: DB):
         conn.execute("DELETE FROM rules WHERE id = ?", (id,))
         db.refresh(conn)
     return {}
+
+
+@app.get("/api/payees")
+def payees(conn: DB):
+    """Payees to check: some payment has no category, or AI only guessed."""
+    waiting, found = db.unsorted(conn), []
+    _, said = db.sorted_payees(conn, {r["merchant"] for payments in waiting.values() for r in payments})
+    for store, payments in waiting.items():
+        guess = said.get(store)
+        if guess["sure"] if guess else all(r["category_id"] for r in payments):
+            continue
+        found.append({"store": store, "name": payments[0]["merchant"], "count": len(payments), "guess": guess and guess["category_id"],
+                      "sgd": sum(r["sgd"] or 0 for r in payments), "last": payments[0]["at"]})
+    return {"payees": sorted(found, key=lambda p: (p["guess"] is not None, -p["count"], -p["sgd"])), "has_ai": bool(db.get(conn, "ai_key")), "error": db.get(conn, "sort_error")}
+
+
+class Payee(BaseModel):
+    store: str = Field(min_length=1, max_length=300)
+    category_id: int
+
+
+@app.put("/api/payees")
+def save_payee(body: Payee, conn: DB):
+    try:
+        with db.write(conn):
+            conn.execute("INSERT OR REPLACE INTO payees VALUES (?, ?, 2)", (body.store, body.category_id))
+            db.refresh(conn)
+    except sqlite3.IntegrityError:
+        raise HTTPException(400, "Pick a category.")
+    return {}
+
+
+@app.post("/api/payees/sort")
+def sort_now(conn: DB):
+    if not db.get(conn, "ai_key"):
+        raise HTTPException(400, "Add an AI key in Settings first.")
+    try:
+        sort_payees(conn, again=True)
+    except ValueError as problem:
+        raise HTTPException(502, str(problem))
+    return {"left": len(payees(conn)["payees"])}
 
 
 # --- Emails and templates ---
@@ -594,6 +692,7 @@ class Settings(BaseModel):
     since: date
     ai_key: str = Field(default="", max_length=300)
     ai_auto: bool = False
+    ai_sort: bool = False
     sync_every: int = Field(default=60, ge=15, le=1440)  # minutes
     sync_from: Clock = "10:00"
     sync_to: Clock = "23:00"
@@ -603,7 +702,7 @@ class Settings(BaseModel):
 def settings(conn: DB):
     calls, tokens_in, tokens_out = conn.execute("SELECT count(*), coalesce(sum(input), 0), coalesce(sum(output), 0) FROM ai_calls WHERE at >= ?", (db.now().isoformat()[:7],)).fetchone()
     return {
-        "gmail_user": db.get(conn, "gmail_user"), "has_gmail": bool(db.get(conn, "gmail_password")), "has_ai": bool(db.get(conn, "ai_key")), "ai_auto": db.get(conn, "ai_auto") == "1",
+        "gmail_user": db.get(conn, "gmail_user"), "has_gmail": bool(db.get(conn, "gmail_password")), "has_ai": bool(db.get(conn, "ai_key")), "ai_auto": db.get(conn, "ai_auto") == "1", "ai_sort": db.get(conn, "ai_sort") == "1",
         "senders": db.get(conn, "senders", "dbs.com, maribank.sg, wise.com"), "since": db.get(conn, "since", f"{db.now().year}-01-01"), "own": db.get(conn, "own", db.OWN),
         "sync_every": int(db.get(conn, "sync_every", "60")), "sync_from": db.get(conn, "sync_from", "10:00"), "sync_to": db.get(conn, "sync_to", "23:00"),
         "next_sync": max(schedule(conn)[1], gmail.paused(conn) or datetime.min).isoformat(), "scan": db.get(conn, "scan"),
@@ -625,6 +724,7 @@ def save_settings(body: Settings, conn: DB):
         if body.ai_key:
             db.put(conn, "ai_key", body.ai_key.strip())
         db.put(conn, "ai_auto", int(body.ai_auto))
+        db.put(conn, "ai_sort", int(body.ai_sort))
         db.refresh(conn)
     return {}
 
