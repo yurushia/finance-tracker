@@ -1,0 +1,65 @@
+[
+ {
+  "sender": "ibanking.alert@dbs.com",
+  "type": "transfer_out",
+  "pattern": "(?<!\\S)Your\\s+NETS\\s+Scan\\s+\\&\\s+Pay\\s+transaction\\s+on\\s+(?i:\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}[/-]\\d{1,2}[/-](?:\\d{4}|\\d{2})|\\d{1,2}[ -]?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:,?[ -]?\\d{4}|[ -]\\d{2}(?![\\d:.]))?(?![A-Za-z])|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?) \\d{1,2},? \\d{4})\\s+[\\w*/:.-]+\\s+SGT\\s+was\\s+successful\\.\\s+Date\\s+\\&\\s+Time:\\s+(?P<date>(?i:\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}[/-]\\d{1,2}[/-](?:\\d{4}|\\d{2})|\\d{1,2}[ -]?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:,?[ -]?\\d{4}|[ -]\\d{2}(?![\\d:.]))?(?![A-Za-z])|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?) \\d{1,2},? \\d{4}))\\s*(?P<time>(?:\\d{1,2}:\\d{2}(?::\\d{2})?(?: ?[AaPp][Mm])?|\\d{1,2}\\.\\d{2} ?[AaPp][Mm]))\\s+SGT\\s+Amount:\\s+(?P<currency>(?:S\\$|US\\$|\\$|[A-Z]{3}))\\s*(?P<amount>\\d[\\d,]*(?:\\.\\d{1,2})?)\\s+From:\\s+DBS/POSB\\s+Account\\s+ending\\s+(?P<account>[\\dXx*-]*\\d{3,})\\s+To:\\s+(?P<merchant>[^\\n]+?)(?:\\s*\\(?(?P<refkind>[A-Za-z/]+) ending (?P<ref>\\w+)\\)?)?[ ]*(?=\\n|\\Z)",
+  "subject": "digibank alert - successful nets scan & pay",
+  "meaning": ""
+ },
+ {
+  "sender": "ibanking.alert@dbs.com",
+  "type": "own_transfer",
+  "pattern": "(?<!\\S)Your\\s+Funds\\s+Transfer\\s+to\\s+own\\s+account\\s+dated\\s+(?i:\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}[/-]\\d{1,2}[/-](?:\\d{4}|\\d{2})|\\d{1,2}[ -]?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:,?[ -]?\\d{4}|[ -]\\d{2}(?![\\d:.]))?(?![A-Za-z])|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?) \\d{1,2},? \\d{4})\\s+has\\s+been\\s+completed\\.\\s+Date\\s+\\&\\s+Time:\\s+(?P<date>(?i:\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}[/-]\\d{1,2}[/-](?:\\d{4}|\\d{2})|\\d{1,2}[ -]?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:,?[ -]?\\d{4}|[ -]\\d{2}(?![\\d:.]))?(?![A-Za-z])|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?) \\d{1,2},? \\d{4}))\\s*(?P<time>(?:\\d{1,2}:\\d{2}(?::\\d{2})?(?: ?[AaPp][Mm])?|\\d{1,2}\\.\\d{2} ?[AaPp][Mm]))\\(SGT\\)\\s+Amount:\\s+(?P<currency>(?:S\\$|US\\$|\\$|[A-Z]{3}))\\s*(?P<amount>\\d[\\d,]*(?:\\.\\d{1,2})?)\\s+From:\\s+[^\\n]+?\\s+A/C\\s+ending\\s+(?P<account>[\\dXx*-]*\\d{3,})\\s+To:\\s+(?P<merchant>[^\\n]+?)(?:\\s*\\(?(?P<refkind>[A-Za-z/]+) ending (?P<ref>\\w+)\\)?)?[ ]*(?=\\n|\\Z)",
+  "subject": "ibanking alerts",
+  "meaning": ""
+ },
+ {
+  "sender": "ibanking.alert@dbs.com",
+  "type": "transfer_out",
+  "pattern": "(?<!\\S)We\\s+refer\\s+to\\s+your\\s+FAST\\s+Interbank\\s+Funds\\s+Transfer\\s+transaction\\s+dated\\s+(?i:\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}[/-]\\d{1,2}[/-](?:\\d{4}|\\d{2})|\\d{1,2}[ -]?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:,?[ -]?\\d{4}|[ -]\\d{2}(?![\\d:.]))?(?![A-Za-z])|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?) \\d{1,2},? \\d{4})\\.\\s+We\\s+are\\s+pleased\\s+to\\s+confirm\\s+that\\s+the\\s+transaction\\s+was\\s+completed\\.\\s+Date\\s+\\&\\s+Time:\\s+(?P<date>(?i:\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}[/-]\\d{1,2}[/-](?:\\d{4}|\\d{2})|\\d{1,2}[ -]?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:,?[ -]?\\d{4}|[ -]\\d{2}(?![\\d:.]))?(?![A-Za-z])|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?) \\d{1,2},? \\d{4}))\\s*(?P<time>(?:\\d{1,2}:\\d{2}(?::\\d{2})?(?: ?[AaPp][Mm])?|\\d{1,2}\\.\\d{2} ?[AaPp][Mm]))\\s+\\(SGT\\)\\s+Amount:\\s+(?P<currency>(?:S\\$|US\\$|\\$|[A-Z]{3}))\\s*(?P<amount>\\d[\\d,]*(?:\\.\\d{1,2})?)\\s+From:\\s+[^\\n]+?\\s+A/C\\s+ending\\s+(?P<account>[\\dXx*-]*\\d{3,})\\s+To:\\s+(?P<merchant>[^\\n]+?)(?:\\s*\\(?(?P<refkind>[A-Za-z/]+) ending (?P<ref>\\w+)\\)?)?[ ]*(?=\\n|\\Z)",
+  "subject": "ibanking alerts",
+  "meaning": ""
+ },
+ {
+  "sender": "notifications@maribank.sg",
+  "type": "transfer_out",
+  "pattern": "(?<!\\S)You\\s+have\\s+made\\s+a\\s+PayNow\\s+transfer\\s+to\\s+(?P<merchant>[^\\n]+?)(?:\\s*\\(?(?P<refkind>[A-Za-z/]+) ending (?P<ref>\\w+)\\)?)?\\.\\s+Transaction\\s+Time:\\s+(?P<date>(?i:\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}[/-]\\d{1,2}[/-](?:\\d{4}|\\d{2})|\\d{1,2}[ -]?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:,?[ -]?\\d{4}|[ -]\\d{2}(?![\\d:.]))?(?![A-Za-z])|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?) \\d{1,2},? \\d{4}))\\s*(?P<time>(?:\\d{1,2}:\\d{2}(?::\\d{2})?(?: ?[AaPp][Mm])?|\\d{1,2}\\.\\d{2} ?[AaPp][Mm]))\\s+Amount:\\s+(?P<currency>(?:S\\$|US\\$|\\$|[A-Z]{3}))\\s*(?P<amount>\\d[\\d,]*(?:\\.\\d{1,2})?)\\s+From:\\s+A/C\\s+ending\\s+(?P<account>[\\dXx*-]*\\d{3,})[ ]*(?=\\n|\\Z)",
+  "subject": "you have an outgoing paynow transfer",
+  "meaning": ""
+ },
+ {
+  "sender": "notifications@maribank.sg",
+  "type": "transfer_out",
+  "pattern": "(?<!\\S)You\\s+have\\s+made\\s+a\\s+fund\\s+transfer\\s+to\\s+[^\\n]+?\\s+via\\s+NETS\\s+QR\\.\\s+Transaction\\s+Time:\\s+(?P<date>(?i:\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}[/-]\\d{1,2}[/-](?:\\d{4}|\\d{2})|\\d{1,2}[ -]?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:,?[ -]?\\d{4}|[ -]\\d{2}(?![\\d:.]))?(?![A-Za-z])|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?) \\d{1,2},? \\d{4}))\\s*(?P<time>(?:\\d{1,2}:\\d{2}(?::\\d{2})?(?: ?[AaPp][Mm])?|\\d{1,2}\\.\\d{2} ?[AaPp][Mm]))\\s+Amount:\\s+(?P<currency>(?:S\\$|US\\$|\\$|[A-Z]{3}))\\s*(?P<amount>\\d[\\d,]*(?:\\.\\d{1,2})?)\\s+From:\\s+A/C\\s+ending\\s+(?P<account>[\\dXx*-]*\\d{3,})\\s+To:\\s+(?P<merchant>[^\\n]+?)(?:\\s*\\(?(?P<refkind>[A-Za-z/]+) ending (?P<ref>\\w+)\\)?)?[ ]*(?=\\n|\\Z)",
+  "subject": "you have an outgoing nets qr transfer",
+  "meaning": ""
+ },
+ {
+  "sender": "ibanking.alert@dbs.com",
+  "type": "transfer_out",
+  "pattern": "(?<!\\S)We\\s+refer\\s+to\\s+your\\s+PAYNOW\\s+dated\\s+(?i:\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}[/-]\\d{1,2}[/-](?:\\d{4}|\\d{2})|\\d{1,2}[ -]?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:,?[ -]?\\d{4}|[ -]\\d{2}(?![\\d:.]))?(?![A-Za-z])|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?) \\d{1,2},? \\d{4})\\.\\s+We\\s+are\\s+pleased\\s+to\\s+confirm\\s+that\\s+the\\s+transaction\\s+was\\s+completed\\.\\s+Date\\s+\\&\\s+Time:\\s+(?P<date>(?i:\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}[/-]\\d{1,2}[/-](?:\\d{4}|\\d{2})|\\d{1,2}[ -]?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:,?[ -]?\\d{4}|[ -]\\d{2}(?![\\d:.]))?(?![A-Za-z])|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?) \\d{1,2},? \\d{4}))\\s*(?P<time>(?:\\d{1,2}:\\d{2}(?::\\d{2})?(?: ?[AaPp][Mm])?|\\d{1,2}\\.\\d{2} ?[AaPp][Mm]))\\s+\\(SGT\\)\\s+Amount:\\s+(?P<currency>(?:S\\$|US\\$|\\$|[A-Z]{3}))\\s*(?P<amount>\\d[\\d,]*(?:\\.\\d{1,2})?)\\s+From:\\s+[^\\n]+?\\s+A/C\\s+ending\\s+(?P<account>[\\dXx*-]*\\d{3,})\\s+To:\\s+(?P<merchant>[^\\n]+?)(?:\\s*\\(?(?P<refkind>[A-Za-z/]+) ending (?P<ref>\\w+)\\)?)?[ ]*(?=\\n|\\Z)",
+  "subject": "ibanking alerts",
+  "meaning": ""
+ },
+ {
+  "sender": "notifications@maribank.sg",
+  "type": "card_spend",
+  "pattern": "(?<!\\S)You\\s+have\\s+made\\s+a\\s+payment\\s+to\\s+(?P<merchant>[^\\n]+?)(?:\\s*\\(?(?P<refkind>[A-Za-z/]+) ending (?P<ref>\\w+)\\)?)?\\s+on\\s+your\\s+credit\\s+card\\s+ending\\s+(?P<account>[\\dXx*-]*\\d{3,})\\.\\s+Transaction\\s+Time:\\s+(?P<date>(?i:\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}[/-]\\d{1,2}[/-](?:\\d{4}|\\d{2})|\\d{1,2}[ -]?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:,?[ -]?\\d{4}|[ -]\\d{2}(?![\\d:.]))?(?![A-Za-z])|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?) \\d{1,2},? \\d{4}))\\s*(?P<time>(?:\\d{1,2}:\\d{2}(?::\\d{2})?(?: ?[AaPp][Mm])?|\\d{1,2}\\.\\d{2} ?[AaPp][Mm]))\\s+SGT\\s+Amount:\\s+(?P<currency>(?:S\\$|US\\$|\\$|[A-Z]{3}))\\s*(?P<amount>\\d[\\d,]*(?:\\.\\d{1,2})?)[ ]*(?=\\n|\\Z)",
+  "subject": "awesome! your payment is successful",
+  "meaning": ""
+ },
+ {
+  "sender": "noreply@wise.com",
+  "type": "transfer_out",
+  "pattern": "(?<!\\S)\\s*(?P<amount>\\d[\\d,]*(?:\\.\\d{1,2})?)\\s*(?P<currency>(?:S\\$|US\\$|\\$|\u00a5|\u20ac|\u00a3|[A-Z]{3}))\\s+is\\s+now\\s+in\\s+(?P<merchant>[^\\n]+?)(?:\\s*\\(?(?P<refkind>[A-Za-z/]+) ending (?P<ref>\\w+)\\)?)?'s\\s+account\\.[\\s\\S]*?Amount:\\s+(?P<home>\\d[\\d,]*(?:\\.\\d{1,2})?)\\s+SGD\\s+Rate:[^\\n]*?Sent\\s+at:\\s+(?P<time>(?:\\d{1,2}:\\d{2}(?::\\d{2})?(?: ?[AaPp][Mm])?|\\d{1,2}\\.\\d{2} ?[AaPp][Mm]))\\s+\\(GMT\\+[\\w*/:.-]+\\)\\s+on\\s+(?P<date>(?i:\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}[/-]\\d{1,2}[/-](?:\\d{4}|\\d{2})|\\d{1,2}[ -]?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:,?[ -]?\\d{4}|[ -]\\d{2}(?![\\d:.]))?(?![A-Za-z])|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?) \\d{1,2},? \\d{4}))\\s+Transfer\\s+Number:\\s+\\#[\\w*/:.-]+",
+  "subject": "transfer sent #",
+  "meaning": "receive"
+ },
+ {
+  "sender": "noreply@wise.com",
+  "type": "card_spend",
+  "pattern": "(?<!\\S)You\\s+spent\\s+(?P<amount>\\d[\\d,]*(?:\\.\\d{1,2})?)\\s*(?P<currency>(?:S\\$|US\\$|\\$|\u00a5|\u20ac|\u00a3|[A-Z]{3}))\\s+at\\s+(?P<merchant>[^\\n]+?)(?:\\s*\\(?(?P<refkind>[A-Za-z/]+) ending (?P<ref>\\w+)\\)?)?\\.\\s+Card\\s+payment\\s+This\\s+used\\s+(?P<home>\\d[\\d,]*(?:\\.\\d{1,2})?)\\s+SGD\\s+from\\s+your\\s+Wise\\s+account\\s+at\\s+(?P<time>(?:\\d{1,2}:\\d{2}(?::\\d{2})?(?: ?[AaPp][Mm])?|\\d{1,2}\\.\\d{2} ?[AaPp][Mm]))\\s+\\(GMT\\+[\\w*/:.-]+\\)\\s+on\\s+(?P<date>(?i:\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}[/-]\\d{1,2}[/-](?:\\d{4}|\\d{2})|\\d{1,2}[ -]?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:,?[ -]?\\d{4}|[ -]\\d{2}(?![\\d:.]))?(?![A-Za-z])|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?) \\d{1,2},? \\d{4}))\\.",
+  "subject": "card payment: # spent at #",
+  "meaning": "receive"
+ }
+]

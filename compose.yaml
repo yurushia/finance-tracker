@@ -1,0 +1,14 @@
+services:
+  finance-tracker:
+    build: .
+    container_name: finance-tracker
+    init: true
+    restart: unless-stopped
+    ports: ["28418:28418"]
+    environment:
+      TZ_NAME: Asia/Singapore
+    volumes: ["./data:/data"]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
