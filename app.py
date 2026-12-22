@@ -537,6 +537,24 @@ def answer(id: int, body: Answer, conn: DB):
         return {"learned": bool(learned), "others": before - conn.execute(waiting).fetchone()[0]}
 
 
+class Dismiss(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=10000)
+
+
+@app.post("/api/emails/dismiss")
+def dismiss(body: Dismiss, conn: DB):
+    """These review emails aren't payments. Later ones like them are skipped too, unless they show an amount."""
+    with working, db.write(conn):
+        rows = [row for id in body.ids if (row := conn.execute("SELECT * FROM emails WHERE id = ? AND status = 'review'", (id,)).fetchone())]
+        if not rows:
+            raise HTTPException(404, "That email has already been dealt with.")
+        for row in rows:
+            db.finish(conn, row, {"type": "ignore"}, "you")
+            if not parser.MONEY.search(row["text"]):
+                db.remember(conn, db.as_mail(row), {"type": "ignore"}, active=1)
+    return {}
+
+
 @app.post("/api/emails/retry")
 def retry(conn: DB):
     with working:

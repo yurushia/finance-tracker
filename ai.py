@@ -19,7 +19,7 @@ kind:
 - refund: a purchase refunded or reversed to the customer
 - card_payment: the customer paying their own credit card bill
 - own_transfer: the email itself says the money went to the customer's own account
-- ignore: anything where no money moved: statements, one-time passwords, marketing, reminders, declined or failed payments
+- ignore: anything that is not a payment: statements, one-time passwords, news, rewards and vouchers, scam warnings, new features, marketing, reminders, declined or failed payments, and money placed in or returned from the customer's own fixed deposit or savings pocket. An amount in the email does not make it a payment
 
 Copy every *_text field and account exactly, character for character, as it appears in the email. Use an empty string for anything missing.
 merchant_text is only the name of the other party: the shop, or whoever sent or received the money.
@@ -72,6 +72,8 @@ def check(answer, mail):
     if not parser.re.fullmatch(parser.AMOUNT, amount) or amount not in text or not parser.parse_cents(amount):
         raise ValueError("The AI's amount isn't in the email.")
     if not merchant or merchant.lower() not in text.lower():
+        if answer.kind == "own_transfer":  # such as a fixed deposit: still the customer's money, and nobody was paid
+            return {"type": "ignore"}
         raise ValueError("The AI's payee isn't in the email.")
     if not ref:  # the name was copied without its "(UEN ending X123)", so look for one beside it
         m = parser.re.search(parser.re.escape(merchant) + parser.REF, text, parser.re.I)

@@ -517,3 +517,27 @@ def test_own_accounts_update_past_payments(conn, web):
     save(["9876"])
     web.put("/api/settings", json={"gmail_user": "", "senders": "dbs.com", "since": "2026-01-01"})
     assert web.get("/api/settings").json()["own"] == "9876"  # the other settings leave it alone
+
+
+def test_dismiss(conn, web):
+    news = lambda n: demo.build("n@bank.sg", "Reward has arrived", f"Hello {n}, a reward is waiting.", MON)
+    deposit = lambda n: demo.build("n@bank.sg", "Deposit placed", f"Hello, S${n}.00 is in your fixed deposit.", MON)
+    send(conn, news("A"), news("B"), deposit(500), deposit(700), demo.dbs_nets("ZZ", 640, MON))
+    waiting = [e["id"] for e in web.get("/api/emails").json()["review"]]
+    assert len(waiting) == 4
+    assert web.post("/api/emails/dismiss", json={"ids": [*waiting, 5]}).status_code == 200
+    assert web.post("/api/emails/dismiss", json={"ids": waiting}).status_code == 404
+    assert web.get("/api/emails").json()["review"] == [] and len(rows(conn)) == 1  # the payment isn't touched
+    send(conn, news("C"), deposit(900))  # news is skipped from now on, but an amount is always shown to you
+    assert [e["subject"] for e in web.get("/api/emails").json()["review"]] == ["Deposit placed"]
+
+
+@pytest.mark.parametrize("kind, payee, result", [("own_transfer", "", "ignore"), ("own_transfer", "Invented", "ignore"), ("transfer_out", "", None), ("card_spend", "Invented", None)])
+def test_ai_answer_without_a_payee(kind, payee, result):
+    mail = {"subject": "", "text": "S$500.00 is in your fixed deposit.", "received": MON}
+    said = ai.Payment(kind=kind, amount_text="500.00", currency="SGD", sgd_text="", merchant_text=payee, date_text="", time_text="", account="", category="")
+    if result:
+        assert ai.check(said, mail) == {"type": result}
+    else:  # money may have left, so you decide
+        with pytest.raises(ValueError):
+            ai.check(said, mail)

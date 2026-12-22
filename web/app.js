@@ -276,16 +276,20 @@ async function categories() {
 async function emails() {
   const d = await api('emails'), read = Object.values(d.how).reduce((a, b) => a + b, 0);
   const layouts = [...Map.groupBy(d.review, e => e.layout).values()];
+  const skipped = d.templates.filter(t => t.type === 'ignore');
+  const known = t => h`<div class="item"><span class="who"><b>${t.subject}</b><span class="quiet small">${t.sender} · ${t.type === 'ignore' ? (t.active ? 'skipped ' + plural(t.seen, 'email') : 'skipped by AI') : `${TYPES[t.type]} · ${t.active ? 'read ' + plural(t.seen, 'email') : 'still learning'}`}</span></span><button data-forget="${t.id}">Remove</button></div>`;
   return [h`<header class="top"><h1>Emails</h1><button data-scan>Scan past emails</button>${syncButton()}</header>
-    <section class="card"><header><h2>New layouts</h2>${d.has_ai && layouts.length > 1 && h`<button data-retry>Teach all with AI</button>`}</header>${layouts.length > 0 && h`<p class="quiet small">The app doesn’t know how to read these yet. Teach it one, and it reads the others like it by itself.</p>`}
-      ${layouts.length ? layouts.map(([e, ...more]) => h`<div class="item"><span class="badge">${icon('mail')}</span><span class="who"><b>${e.subject}</b><span class="quiet small">${day(e.received, { day: 'numeric', month: 'short' })} · ${e.sender}${more.length > 0 && ` · ${more.length} more like it`}${e.reason !== 'New layout' && ` · ${e.reason}`}</span></span><button class="main" data-email="${e.id}">Teach</button></div>`)
+    <section class="card"><header><h2>New layouts</h2>${d.has_ai && layouts.length > 1 && h`<button data-retry>Teach all with AI</button>`}</header>${layouts.length > 0 && h`<p class="quiet small">The app doesn’t know how to read these yet. Teach it one, and it reads the others like it by itself. Dismiss anything that isn’t a payment.</p>`}
+      ${layouts.length ? layouts.map(([e, ...more]) => h`<div class="item"><span class="badge">${icon('mail')}</span><span class="who"><b>${e.subject}</b><span class="quiet small">${day(e.received, { day: 'numeric', month: 'short' })} · ${e.sender}${more.length > 0 && ` · ${more.length} more like it`}${e.reason !== 'New layout' && ` · ${e.reason}`}</span></span><button data-dismiss="${[e, ...more].map(x => x.id).join()}">Dismiss</button><button class="main" data-email="${e.id}">Teach</button></div>`)
       : h`<p class="empty">Nothing to teach. Every email has been read.</p>`}</section>
     <div class="two"><section class="card stack"><h2>Import emails</h2><label class="drop">${icon('mail')}Drop .eml files here, or choose them<small>Importing the same email twice is safe.</small><input type="file" accept=".eml,message/rfc822" multiple></label></section>
     <section class="card stack"><h2>How emails were read</h2><table><tr><th>Method</th><th>Emails</th></tr>${[['template', 'Template, no AI used'], ['ai', 'AI'], ['you', 'Taught by you']].map(([k, v]) => h`<tr><td>${v}</td><td class="num">${d.how[k] || 0}</td></tr>`)}<tr><td>Total</td><td class="num">${read}</td></tr></table></section></div>
     <section class="card stack"><h2>Known layouts</h2><p class="quiet small">Emails with these layouts are read without AI. A layout learned from AI is only used once a second email agrees with it.</p>
-      <div>${d.templates.map(t => h`<div class="item"><span class="who"><b>${t.subject}</b><span class="quiet small">${t.sender} · ${TYPES[t.type]} · ${t.active ? 'read ' + plural(t.seen, 'email') : 'still learning'}</span></span><button data-forget="${t.id}">Remove</button></div>`)}</div></section>`, () => {
+      <div>${d.templates.filter(t => t.type !== 'ignore').map(known)}</div>
+      ${skipped.length > 0 && h`<details><summary>Not payments, skipped (${skipped.length})</summary><div>${skipped.map(known)}</div></details>`}</section>`, () => {
     bindSync();
     on('[data-email]', 'click', b => review(d.review.find(e => e.id == b.dataset.email), d.has_ai));
+    on('[data-dismiss]', 'click', b => { const ids = b.dataset.dismiss.split(',').map(Number); confirm(`Dismiss ${plural(ids.length, 'email')}? Do this only if no payment is in ${ids.length > 1 ? 'them' : 'it'}.`) && act(b, async () => { await api('emails/dismiss', 'POST', { ids }); toast('Dismissed.'); render(); }); });
     on('[data-retry]', 'click', b => confirm(`Send ${plural(d.review.length, 'email')} to AI and save the results without checking each one?`) && act(b, async () => { const r = await api('emails/retry', 'POST'); toast(r.review ? `${plural(r.review, 'email')} still to teach.` : 'All read.'); render(); }));
     on('[data-forget]', 'click', b => confirm('Remove this layout? Emails like it will wait for you to teach the app again.') && act(b, async () => { await api('templates/' + b.dataset.forget, 'DELETE'); render(); }));
     const send = files => files.length && act(null, async () => {
@@ -334,7 +338,7 @@ function review(e, hasAi) {
         extra = { account: r.account, category: r.category };
       }
       f.oninput();
-      $('small', b.parentElement).textContent = r.type === 'ignore' ? 'AI says no money moved here. Save to skip this email.' : 'Filled in. Check it against the email, then save.';
+      $('small', b.parentElement).textContent = r.type === 'ignore' ? 'AI says this isn’t a payment. Save to skip this email.' : 'Filled in. Check it against the email, then save.';
     } finally { b.textContent = 'Fill in with AI'; }
   }), dialog);
 }
