@@ -16,6 +16,7 @@ The screenshots use made-up data.
 
 - Knows the DBS, MariBank and Wise layouts in `templates.json`. An email with any other layout is flagged on the Emails page, whether it came from Gmail or an imported file. Fill it in yourself, or let a cheap AI model (Claude Haiku) fill it in for you to check. The app saves the layout, so the next one needs neither. A setting lets AI do this without asking.
 - Sorts payments by payee, then by what that store's payments usually are, then by time: weekdays 11:30 to 12:30 and 18:00 to 19:30 count as Food if they cost S$5 to S$20. Change this under Categories.
+- Tells Grab food orders from rides by the code in the payee name. Grab payments with another kind of code count as Food at mealtimes, and as Transport otherwise.
 - AI can sort the payees it recognises, if you press the button or turn it on in Settings. The rest wait in a short list with the three likeliest categories as buttons, where one tap sorts all of a payee's payments.
 - Links names that PayNow now masks, such as TAX XIXX MEX, to the full name from earlier payments.
 - Transfers between your own accounts, including Wise top-ups, don't count as spending.

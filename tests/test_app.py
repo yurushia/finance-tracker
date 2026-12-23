@@ -791,3 +791,15 @@ def test_new_categories_reach_an_older_database(conn):
     db.setup()
     assert conn.execute("SELECT count(*) FROM categories WHERE name IN ('friends & family', 'transfer')").fetchone()[0] == 2  # your own one isn't doubled
     assert tuple(conn.execute("SELECT * FROM payees").fetchone()) == ("zz", 1, 2, "")
+
+
+def test_grab_food_and_rides(conn, web):
+    evening, weekend = MON.replace(hour=18, minute=30), datetime(2026, 12, 19, 14, 0)
+    for name, at in (("Grab* 6-C8SAMPLE1", evening), ("Grab* 0012345678-C8SAM", weekend), ("Grab* A-9SAMPLE1AV", evening), ("Grab* SAMPLE-G-1", evening), ("Grab* SAMPLE-G-2", weekend), ("GRAB", evening), ("GrabFood", weekend)):
+        conn.execute("INSERT INTO transactions (type, cents, currency, sgd, merchant, at) VALUES ('card_spend', 1112, 'SGD', 1112, ?, ?)", (name, at.isoformat(timespec="minutes")))
+    db.setup()  # an update sorts older payments again
+    assert by_payee(conn) == {"Grab* 6-C8SAMPLE1": "Food", "Grab* 0012345678-C8SAM": "Food", "Grab* A-9SAMPLE1AV": "Transport", "Grab* SAMPLE-G-1": "Food", "Grab* SAMPLE-G-2": "Transport", "GRAB": "Food", "GrabFood": "Food"}
+    t = next(r for r in rows(conn) if r["merchant"] == "Grab* 6-C8SAMPLE1")
+    other = conn.execute("SELECT id FROM categories WHERE name = 'Other'").fetchone()[0]
+    web.put(f"/api/transactions/{t['id']}", json={"merchant": t["merchant"], "cents": 1112, "currency": "SGD", "at": t["at"], "kind": "spend", "category_id": other, "always": True})
+    assert by_payee(conn)["Grab* 6-C8SAMPLE1"] == "Other"  # your own rule for the full name still works

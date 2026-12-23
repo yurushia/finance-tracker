@@ -123,7 +123,8 @@ def setup():
                 conn.execute("UPDATE transactions SET merchant = ?, refkind = ?, ref = ? WHERE id = ?", (*parser.split_ref(r["merchant"]), r["id"]))
             for r in conn.execute("SELECT id, words FROM rules WHERE words LIKE '%(Mobile No. ending %'").fetchall():
                 conn.execute("UPDATE rules SET words = ? WHERE id = ?", (", ".join(parser.split_ref(w)[0] for w in r["words"].split(",")), r["id"]))
-            refresh(conn)
+    with write(conn):
+        refresh(conn)  # an update may have changed how payments are sorted
     conn.close()
 
 
@@ -148,8 +149,15 @@ def save_template(conn, template, active):
 
 # --- What a transaction counts as ---
 
+# Grab bills everything as "Grab*". Judging by real payments, a number like "6-C8ABC" is a food order and "A-9ABC" is a ride. Others could be either.
+GRAB_FOOD = re.compile(r"\bgrab\W+(?=\d+-C)", re.I)
+GRAB_UNCLEAR = re.compile(r"\bgrab\b(?!\W+A-)", re.I)
+
+
 def has_word(words, text):
     """Whole words only, so that "bus" doesn't match "business"."""
+    if "grab" in text.lower():
+        words, text = GRAB_FOOD.sub("GrabFood ", words), GRAB_FOOD.sub("GrabFood ", text)
     # Commas separate the words, so a name's own comma is saved as a space, and a space matches either.
     return any(re.search(r"(?<!\w)" + r"[\s,]+".join(map(re.escape, w.split())) + r"(?!\w)", text, re.I) for w in words.split(",") if w.strip())
 
@@ -272,7 +280,8 @@ def refresh(conn):
     changes = []
     for r, store, kind, category in results:
         if kind in ("spend", "refund") and not r["my_category"]:
-            category = by_name[r["merchant"]] or by_store.get(store) or habits[store][0] or category or habits[store][1]
+            by_time = first(timed, r) if GRAB_UNCLEAR.search(GRAB_FOOD.sub("", r["merchant"])) else None
+            category = by_time or by_name[r["merchant"]] or by_store.get(store) or habits[store][0] or category or habits[store][1]
         if (kind, category) != (r["kind"], r["category_id"]):
             changes.append((kind, category, r["id"]))
     conn.executemany("UPDATE transactions SET kind = ?, category_id = ? WHERE id = ?", changes)
