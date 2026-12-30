@@ -22,6 +22,7 @@ The screenshots use made-up data.
 - Transfers between your own accounts, including Wise top-ups, don't count as spending.
 - Checks Gmail every hour from 10:00 to 23:00. Change the times in Settings, press Sync now at any time, or scan any past dates from the Emails page.
 - Asks Gmail for emails in batches with a pause in between. If Gmail still says it's too much, the app stops for an hour (longer if it happens again) and then carries on where it stopped.
+- Split payments: click a payment, tick Split payment and enter the number of months. Each month then counts an equal share, starting with the month you paid in.
 - Foreign payments use the S$ amount in the email. If there isn't one, the app estimates it from that day's rate and marks it with ≈.
 
 ## Try it on this PC

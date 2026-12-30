@@ -123,6 +123,9 @@ def setup():
                 conn.execute("UPDATE transactions SET merchant = ?, refkind = ?, ref = ? WHERE id = ?", (*parser.split_ref(r["merchant"]), r["id"]))
             for r in conn.execute("SELECT id, words FROM rules WHERE words LIKE '%(Mobile No. ending %'").fetchall():
                 conn.execute("UPDATE rules SET words = ? WHERE id = ?", (", ".join(parser.split_ref(w)[0] for w in r["words"].split(",")), r["id"]))
+    # Added later: how many months a payment is split over, 1 when it isn't.
+    if "months" not in {c["name"] for c in conn.execute("PRAGMA table_info(transactions)")}:
+        conn.execute("ALTER TABLE transactions ADD COLUMN months INTEGER NOT NULL DEFAULT 1")
     with write(conn):
         refresh(conn)  # an update may have changed how payments are sorted
     conn.close()
@@ -145,6 +148,26 @@ def save_template(conn, template, active):
     conn.execute(
         "INSERT INTO templates (sender, subject, meaning, type, pattern, active) VALUES (:sender, :subject, :meaning, :type, :pattern, :active)"
         " ON CONFLICT DO UPDATE SET type = excluded.type, active = max(active, excluded.active)", {**template, "active": active})
+
+
+# --- Split payments ---
+
+# Used in place of the transactions table. Each has its own at and sgd, and the payment's in whole_at and whole_sgd.
+WHOLE = """(SELECT id, email_id, type, kind, cents, currency, sgd, estimated, merchant, refkind, ref, account, at, note, category_id, months,
+    NULL AS part, at AS whole_at, sgd AS whole_sgd FROM transactions)"""
+
+
+def parts():
+    """A split payment as one row a month, with cents left over by rounding shared out so the rows add up to the whole.
+
+    Months still to come are left out until their day arrives. The 31st becomes the last day of a shorter month.
+    """
+    return f"""(WITH RECURSIVE n(part) AS (SELECT 1 UNION ALL SELECT part + 1 FROM n WHERE part < (SELECT max(months) FROM transactions)),
+        spread AS (SELECT id, email_id, type, kind, cents, currency, estimated, merchant, refkind, ref, account, note, category_id, months, part, at AS whole_at, sgd AS whole_sgd,
+            sgd * part / months - sgd * (part - 1) / months AS sgd,
+            min(date(at, '+' || (part - 1) || ' months'), date(at, 'start of month', '+' || part || ' months', '-1 day')) || substr(at, 11) AS at
+            FROM transactions JOIN n ON part <= CASE kind WHEN 'spend' THEN months ELSE 1 END)
+        SELECT * FROM spread WHERE part = 1 OR substr(at, 1, 10) <= '{now().date().isoformat()}')"""
 
 
 # --- What a transaction counts as ---

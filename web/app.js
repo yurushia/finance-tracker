@@ -81,7 +81,8 @@ const bindMonth = () => on('[data-step]', 'click', b => { month = shift(month, +
 
 function txRow(t, date) {
   const other = { transfer: 'swap', income: 'in' }[t.kind];
-  const label = other ? KINDS[t.kind] : (t.category || 'No category') + (t.kind === 'refund' ? ' · Refund' : '');
+  const label = other ? KINDS[t.kind] : (t.category || 'No category') + (t.kind === 'refund' ? ' · Refund' : '')
+    + (t.kind === 'spend' && t.months > 1 ? t.part ? ` · Split ${t.part} of ${t.months}` : ` · Split over ${t.months} months` : '');
   return h`<button class="tx" data-tx="${t.id}"><span class="badge ${!t.category && 'none'}">${icon(other || t.icon || 'dots')}</span>
     <span class="who"><b>${t.merchant}</b><span class="quiet small">${label}${t.currency !== 'SGD' && t.sgd && ` · ${cash(t.cents, t.currency)}`}${t.note && ' · ' + t.note}</span></span>
     <span class="right"><b class="num ${t.kind === 'transfer' && 'quiet'}">${t.kind === 'income' || t.kind === 'refund' ? '+' : ''}${t.estimated > 0 && '≈'}${t.sgd == null ? cash(t.cents, t.currency) : cash(t.sgd)}</b>
@@ -90,6 +91,7 @@ function txRow(t, date) {
 const bindTx = list => on('[data-tx]', 'click', b => editTx(list.find(t => t.id == b.dataset.tx)));
 
 function editTx(t) {
+  if (t) t = { ...t, at: t.whole_at, sgd: t.whole_sgd };  // a month's share of a split payment opens the whole payment
   const old = t || { merchant: '', at: localNow(), kind: 'spend', currency: 'SGD', note: '' };
   form(h`<h2>${t ? 'Edit transaction' : 'Add transaction'}</h2>
     <div class="fields">
@@ -101,17 +103,26 @@ function editTx(t) {
       <label>Counts as<select name="kind">${Object.entries(KINDS).map(([k, v]) => option(k, v, k === old.kind))}</select></label>
       <label class="wide cat">Category<select name="category_id">${catOptions(old.category_id, 'Choose automatically')}</select></label>
       <label class="wide check cat"><input type="checkbox" name="always">Always use this category for this payee</label>
+      <label class="wide check split"><input type="checkbox" name="split" ${old.months > 1 && 'checked'}>Split payment</label>
+      <label class="wide" id="months">Number of months<input name="months" type="number" step="1" min="2" max="60" inputmode="numeric" required value="${old.months > 1 && old.months}"><small></small></label>
       <label class="wide">Note<input name="note" maxlength="500" value="${old.note}"></label>
     </div>
     ${t?.email_id && h`<details><summary>Original email</summary><pre>Loading…</pre></details>`}
     <footer>${t && h`<button type="button" class="danger plain">Delete</button>`}<button type="button" class="cancel">Cancel</button><button class="main">Save</button></footer>`,
   f => api('transactions' + (t ? '/' + t.id : ''), t ? 'PUT' : 'POST', {
     ...f, currency: f.currency.toUpperCase(), cents: cents(f.cents), sgd: f.sgd ? cents(f.sgd) : null,
-    category_id: ['spend', 'refund'].includes(f.kind) && f.category_id ? +f.category_id : null, always: !!f.always }));
+    category_id: ['spend', 'refund'].includes(f.kind) && f.category_id ? +f.category_id : null, always: !!f.always,
+    split: undefined, months: +f.months || 1 }));
   const f = $('form', dialog);
   (f.oninput = () => {
     $('#sgd').hidden = f.currency.value.toUpperCase() === 'SGD';
     f.querySelectorAll('.cat').forEach(x => x.hidden = !['spend', 'refund'].includes(f.kind.value));
+    const spend = f.kind.value === 'spend', split = spend && f.split.checked, n = +f.months.value;
+    $('.split', f).hidden = !spend;
+    $('#months').hidden = f.months.disabled = !split;  // the browser doesn't check a disabled box
+    const whole = cents((f.currency.value.toUpperCase() === 'SGD' ? f.cents : f.sgd).value), start = f.at.value.slice(0, 7);
+    $('#months small').textContent = f.months.validity.valid && start ? `Counts as ${whole > 0 ? cash(Math.round(whole / n)) : 'an equal share'} a month, ${monthName(start)} to ${monthName(shift(start, n - 1))}.`
+      : 'The full amount is shared equally between the months, starting with the one you paid in.';
   })();
   if (t) removable(() => api('transactions/' + t.id, 'DELETE'), 'Delete this transaction? This can’t be undone.');
   on('details', 'toggle', async d => { if (d.open) $('pre', d).textContent = await api('emails/' + t.email_id).then(e => e.text, e => e.message); }, dialog);

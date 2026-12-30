@@ -309,7 +309,7 @@ Month = Annotated[str, Field(pattern=r"^20\d\d-(0[1-9]|1[0-2])$")]
 
 
 def total(conn, start, stop):
-    return conn.execute(f"SELECT coalesce(sum({SPENT}), 0) FROM transactions WHERE at >= ? AND at < ?", (start, stop)).fetchone()[0]
+    return conn.execute(f"SELECT coalesce(sum({SPENT}), 0) FROM {db.parts()} WHERE at >= ? AND at < ?", (start, stop)).fetchone()[0]
 
 
 def month_before(month, n=1):
@@ -318,8 +318,9 @@ def month_before(month, n=1):
     return f"{y}-{m + 1:02}"
 
 
-LISTED = """SELECT t.*, c.name AS category, c.icon, e.how FROM transactions t
-    LEFT JOIN categories c ON c.id = t.category_id LEFT JOIN emails e ON e.id = t.email_id"""
+def listed(source):
+    return f"""SELECT t.*, c.name AS category, c.icon, e.how FROM {source} t
+        LEFT JOIN categories c ON c.id = t.category_id LEFT JOIN emails e ON e.id = t.email_id"""
 
 
 @app.get("/api/dashboard")
@@ -335,8 +336,8 @@ def dashboard(month: Month, conn: DB):
     same_point = first  # a finished month is compared with the whole month before it
     if month == this_month:
         same_point = min(first, (date.fromisoformat(earlier + "-01") + timedelta(days=elapsed)).isoformat())
-    by_day = dict(conn.execute(f"SELECT substr(at, 1, 10), sum({SPENT}) FROM transactions WHERE at >= ? AND at < ? GROUP BY 1", (first, after)).fetchall())
-    by_month = dict(conn.execute(f"SELECT substr(at, 1, 7), sum({SPENT}) FROM transactions GROUP BY 1").fetchall())
+    by_day = dict(conn.execute(f"SELECT substr(at, 1, 10), sum({SPENT}) FROM {db.parts()} WHERE at >= ? AND at < ? GROUP BY 1", (first, after)).fetchall())
+    by_month = dict(conn.execute(f"SELECT substr(at, 1, 7), sum({SPENT}) FROM {db.parts()} GROUP BY 1").fetchall())
     # A month still in progress would drag the average down. So would the first one, which usually starts partway through.
     full = [by_month.get(k, 0) for k in (month_before(this_month, n) for n in range(1, 13)) if k > min(by_month, default=k)]
     moved, income = conn.execute(
@@ -353,12 +354,12 @@ def dashboard(month: Month, conn: DB):
         "days": [{"date": f"{month}-{d:02}", "cents": by_day.get(f"{month}-{d:02}", 0)} for d in range(1, length + 1)],
         "months": [{"month": k, "cents": by_month.get(k, 0)} for k in (month_before(month, n) for n in range(11, -1, -1))],
         "categories": [dict(r) for r in conn.execute(
-            f"SELECT c.id, c.name, c.icon, sum({SPENT}) AS cents, count(*) AS payments FROM transactions t LEFT JOIN categories c ON c.id = t.category_id"
+            f"SELECT c.id, c.name, c.icon, sum({SPENT}) AS cents, count(*) AS payments FROM {db.parts()} t LEFT JOIN categories c ON c.id = t.category_id"
             " WHERE at >= ? AND at < ? AND kind IN ('spend', 'refund') AND sgd IS NOT NULL GROUP BY c.id ORDER BY cents DESC", (first, after))],
         "merchants": [dict(r) for r in conn.execute(
-            f"SELECT merchant, sum({SPENT}) AS cents, count(*) AS payments FROM transactions WHERE at >= ? AND at < ? AND kind IN ('spend', 'refund') AND sgd IS NOT NULL"
+            f"SELECT merchant, sum({SPENT}) AS cents, count(*) AS payments FROM {db.parts()} WHERE at >= ? AND at < ? AND kind IN ('spend', 'refund') AND sgd IS NOT NULL"
             " GROUP BY merchant COLLATE NOCASE ORDER BY cents DESC LIMIT 6", (first, after))],
-        "recent": [dict(r) for r in conn.execute(LISTED + " WHERE at >= ? AND at < ? ORDER BY at DESC, t.id DESC LIMIT 7", (first, after))],
+        "recent": [dict(r) for r in conn.execute(listed(db.parts()) + " WHERE at >= ? AND at < ? ORDER BY at DESC, t.id DESC LIMIT 7", (first, after))],
         **counts(conn),
     }
 
@@ -389,7 +390,7 @@ def transactions(conn: DB, month: Month | None = None, q: str = "", category: st
     if kind:
         where.append("kind = ?")
         values.append(kind)
-    return [dict(r) for r in conn.execute(f"{LISTED} WHERE {' AND '.join(where)} ORDER BY at DESC, t.id DESC", values)]
+    return [dict(r) for r in conn.execute(f"{listed(db.parts() if month else db.WHOLE)} WHERE {' AND '.join(where)} ORDER BY at DESC, t.id DESC", values)]
 
 
 Cents = Annotated[int, Field(gt=0, lt=10**13)]  # room for rupiah and dong
@@ -405,26 +406,28 @@ class Edit(BaseModel):
     kind: Kind
     category_id: int | None = None
     note: str = Field(default="", max_length=500)
+    months: int = Field(default=1, ge=1, le=60)  # split over this many, counting the month it was paid
     always: bool = False  # file this merchant under the category from now on
 
 
 def save(conn, body, old):
     sgd = body.cents if body.currency == parser.HOME else body.sgd
     at = body.at.replace(tzinfo=None).isoformat(timespec="minutes")
+    months = body.months if body.kind == "spend" else 1
     estimated = bool(old and old["estimated"] and sgd == old["sgd"] and body.currency != parser.HOME)
     if estimated and (body.cents, body.currency, at[:10]) != (old["cents"], old["currency"], old["at"][:10]):
         sgd, estimated = None, False  # what it was worked out from has changed, so do it again
     with db.write(conn):
         if old is None:
             id = conn.execute(
-                "INSERT INTO transactions (type, kind, cents, currency, sgd, merchant, at, note, category_id, my_kind, my_category) VALUES ('card_spend', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
-                (body.kind, body.cents, body.currency, sgd, body.merchant.strip(), at, body.note, body.category_id, body.category_id is not None)).lastrowid
+                "INSERT INTO transactions (type, kind, cents, currency, sgd, merchant, at, note, months, category_id, my_kind, my_category) VALUES ('card_spend', ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                (body.kind, body.cents, body.currency, sgd, body.merchant.strip(), at, body.note, months, body.category_id, body.category_id is not None)).lastrowid
         else:
             id = old["id"]
             mine = (body.category_id is not None and (old["my_category"] or body.category_id != old["category_id"])) and not body.always
             conn.execute(
-                "UPDATE transactions SET kind = ?, cents = ?, currency = ?, sgd = ?, estimated = ?, merchant = ?, at = ?, note = ?, category_id = ?, my_kind = ?, my_category = ? WHERE id = ?",
-                (body.kind, body.cents, body.currency, sgd, estimated, body.merchant.strip(), at, body.note, body.category_id,
+                "UPDATE transactions SET kind = ?, cents = ?, currency = ?, sgd = ?, estimated = ?, merchant = ?, at = ?, note = ?, months = ?, category_id = ?, my_kind = ?, my_category = ? WHERE id = ?",
+                (body.kind, body.cents, body.currency, sgd, estimated, body.merchant.strip(), at, body.note, months, body.category_id,
                  old["my_kind"] or body.kind != old["kind"], mine, id))
         word = " ".join(body.merchant.replace(",", " ").split())
         if body.always and body.category_id and word:
@@ -461,11 +464,11 @@ def remove(id: int, conn: DB):
 def export(conn: DB):
     out = io.StringIO()
     sheet = csv.writer(out)
-    sheet.writerow(["Date", "Time", "Payee", "Kind", "Category", "Amount", "Currency", "Amount in SGD", "SGD is an estimate", "Account", "Note"])
+    sheet.writerow(["Date", "Time", "Payee", "Kind", "Category", "Amount", "Currency", "Amount in SGD", "SGD is an estimate", "Account", "Note", "Split over months"])
     safe = lambda text: "'" + text if text[:1] in tuple("=+-@\t") else text  # stops a spreadsheet running a payee as a formula
     money = lambda cents: "" if cents is None else f"{cents / 100:.2f}"
-    for r in conn.execute(LISTED + " ORDER BY at"):
-        sheet.writerow([r["at"][:10], r["at"][11:], safe(r["merchant"]), r["kind"], safe(r["category"] or ""), money(r["cents"]), r["currency"], money(r["sgd"]), "yes" if r["estimated"] else "", r["account"], safe(r["note"])])
+    for r in conn.execute(listed(db.WHOLE) + " ORDER BY at"):
+        sheet.writerow([r["at"][:10], r["at"][11:], safe(r["merchant"]), r["kind"], safe(r["category"] or ""), money(r["cents"]), r["currency"], money(r["sgd"]), "yes" if r["estimated"] else "", r["account"], safe(r["note"]), r["months"] if r["months"] > 1 and r["kind"] == "spend" else ""])
     return Response("\ufeff" + out.getvalue(), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=transactions.csv"})
 
 

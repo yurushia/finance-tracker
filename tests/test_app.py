@@ -276,6 +276,31 @@ def test_dashboard_adds_up(conn, web):
     assert sum(x["cents"] for x in d["days"]) == sum(x["cents"] for x in d["categories"]) == d["months"][-1]["cents"] == 700
 
 
+def test_split_payments(conn, web, monkeypatch):
+    monkeypatch.setattr(db, "now", lambda: MON)  # 21 December 2026
+    body = {"merchant": "LAPTOP", "currency": "SGD", "kind": "spend", "cents": 10000, "at": "2026-08-31T10:00", "months": 6}
+    id = web.post("/api/transactions", json=body).json()["id"]
+    month = lambda m: web.get(f"/api/transactions?month={m}").json()
+    months = ["2026-08", "2026-09", "2026-10", "2026-11"]
+    got = [month(m)[0] for m in months]
+    assert [(r["at"][:10], r["sgd"], r["part"]) for r in got] == [("2026-08-31", 1666, 1), ("2026-09-30", 1667, 2), ("2026-10-31", 1667, 3), ("2026-11-30", 1666, 4)]
+    assert {(r["id"], r["whole_at"], r["whole_sgd"], r["cents"]) for r in got} == {(id, "2026-08-31T10:00", 10000, 10000)}
+    for m, r in zip(months, got):
+        d = web.get(f"/api/dashboard?month={m}").json()
+        assert d["spent"] == d["categories"][0]["cents"] == d["merchants"][0]["cents"] == d["recent"][0]["sgd"] == sum(x["cents"] for x in d["days"]) == r["sgd"]
+    assert month("2026-12") == []  # not until the 31st
+    monkeypatch.setattr(db, "now", lambda: datetime(2027, 6, 1))
+    assert sum(r["sgd"] for m in [*months, "2026-12", "2027-01"] for r in month(m)) == 10000  # nothing lost to rounding
+    assert month("2027-02") == []
+    assert [(r["sgd"], r["months"], r["part"]) for r in web.get("/api/transactions").json()] == [(10000, 6, None)]
+    assert web.get("/api/export.csv").text.strip().endswith(",6")
+    web.put(f"/api/transactions/{id}", json={**body, "months": 1})
+    assert (month("2026-08")[0]["sgd"], month("2026-09")) == (10000, [])
+    web.put(f"/api/transactions/{id}", json={**body, "kind": "transfer"})  # only spending is split
+    assert rows(conn)[0]["months"] == 1
+    assert web.put(f"/api/transactions/{id}", json={**body, "months": 0}).status_code == 422
+
+
 def test_locked_without_signing_in(web):
     assert web.get("/api/export.csv").status_code == 200
     assert web.post("/api/logout", headers={"x-app": "0"}).status_code == 403
@@ -565,7 +590,7 @@ def test_meal_times_need_a_meal_price(conn, web):
 
 def test_upgrading_an_older_database(conn):
     send(conn, demo.dbs_nets("ZZ", 200000, MON))
-    conn.executescript("ALTER TABLE rules DROP COLUMN low; ALTER TABLE rules DROP COLUMN high; DROP TABLE payees;"
+    conn.executescript("ALTER TABLE rules DROP COLUMN low; ALTER TABLE rules DROP COLUMN high; DROP TABLE payees; ALTER TABLE transactions DROP COLUMN months;"
                        "UPDATE transactions SET category_id = (SELECT id FROM categories WHERE name = 'Food')")
     db.setup()
     db.setup()  # a second start changes nothing
