@@ -169,13 +169,13 @@ function chart(d) {
   const daily = view === 'days';
   const data = daily ? d.days.map(x => ({ key: x.date, name: day(x.date, { weekday: 'short', day: 'numeric', month: 'short' }), cents: x.cents, label: +x.date.slice(8) === 1 || x.date.slice(8) % 5 === 0 ? +x.date.slice(8) : '' }))
     : d.months.map(x => ({ key: x.month, name: monthName(x.month), cents: x.cents, label: monthName(x.month, { month: 'short' }) }));
-  const average = daily ? d.per_day : d.per_month;
-  const top = Math.max(...data.map(x => x.cents), average || 0, 1000);
+  const typical = daily ? d.per_day : d.per_month;
+  const top = Math.max(...data.map(x => x.cents), typical || 0, 1000);
   const unit = 10 ** Math.floor(Math.log10(top / 4)), step = [1, 2, 2.5, 5, 10].find(n => n * unit * 4 >= top) * unit, max = step * 4;
   const short = c => 'S$' + (c >= 1e6 ? +(c / 1e5).toFixed(1) + 'k' : (+(c / 100).toFixed(1)).toLocaleString('en-SG'));
   return h`<div class="chart">${[0, 1, 2, 3, 4].map(n => h`<div class="grid" style="bottom:${n * 25}%"><span>${short(n * step)}</span></div>`)}
     <div class="bars">${data.map(x => h`<button data-key="${x.key}" data-tip="${x.name}" data-cash="${cash(x.cents)}" aria-label="${x.name}: ${cash(x.cents)}"><i style="height:${Math.max(0, x.cents) / max * 100}%"></i><em>${x.label}</em></button>`)}</div>
-    ${average > 0 && h`<div class="avg" style="bottom:${average / max * 100}%"><span>Average ${cash(average)}</span></div>`}</div>
+    ${typical > 0 && h`<div class="avg" style="bottom:${typical / max * 100}%"><span>${daily ? 'Median' : 'Average'} ${cash(typical)}</span></div>`}</div>
     <details><summary>Show as a table</summary><table><tr><th>${daily ? 'Day' : 'Month'}</th><th>Spent</th></tr>${data.map(x => h`<tr><td>${x.name}</td><td class="num">${cash(x.cents)}</td></tr>`)}</table></details>`;
 }
 
@@ -189,7 +189,7 @@ async function dashboard() {
     <section class="summary">
       <div class="card hero"><span class="quiet">Spent in ${monthName(month)}</span><strong>${cash(d.spent)}</strong>
         <span class="quiet">${d.before ? `${cash(Math.abs(diff))} ${diff > 0 ? 'more' : 'less'} than ${now ? 'the same point in ' : ''}${before}` : `Nothing recorded in ${before} to compare with`}</span></div>
-      <div class="card tile"><span class="quiet small">Average per day</span><strong>${cash(d.per_day)}</strong><span class="quiet small">${now ? 'This month so far' : 'Over the month'}</span></div>
+      <div class="card tile"><span class="quiet small">Median per day</span><strong>${cash(d.per_day)}</strong><span class="quiet small">${now ? 'This month so far' : 'Over the month'}</span></div>
       <div class="card tile"><span class="quiet small">Average per month</span><strong>${d.per_month == null ? '–' : cash(d.per_month)}</strong><span class="quiet small">${d.full_months ? `Last ${plural(d.full_months, 'full month')}` : 'After your first full month'}</span></div>
       <div class="card tile"><span class="quiet small">${now ? 'Spent today' : 'Money in'}</span><strong>${cash(now ? d.spent_today : d.income)}</strong><span class="quiet small">${now ? day(d.today, { weekday: 'long', day: 'numeric', month: 'short' }) : 'From other people'}</span></div>
       <div class="card tile"><span class="quiet small">Between my accounts</span><strong>${cash(d.moved)}</strong><span class="quiet small">Not counted as spending</span></div>

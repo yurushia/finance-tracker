@@ -13,6 +13,7 @@ import time
 from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
+from statistics import median
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile
@@ -348,7 +349,7 @@ def dashboard(month: Month, conn: DB):
     return {
         "today": today.isoformat(), "spent": spent, "before": total(conn, earlier + "-01", same_point),
         "spent_today": total(conn, today.isoformat(), (today + timedelta(1)).isoformat()),
-        "per_day": round(spent / elapsed) if elapsed else 0,
+        "per_day": round(median(by_day.get(f"{month}-{d:02}", 0) for d in range(1, elapsed + 1))),  # days with no spending count as 0
         "per_month": round(sum(full) / len(full)) if full else None, "full_months": len(full),
         "moved": moved, "income": income,
         "days": [{"date": f"{month}-{d:02}", "cents": by_day.get(f"{month}-{d:02}", 0)} for d in range(1, length + 1)],

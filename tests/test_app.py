@@ -272,8 +272,16 @@ def test_dashboard_adds_up(conn, web):
     add(cents=5000, at="2026-11-12T10:00", kind="income")
     add(cents=2000, at="2026-11-13T10:00", currency="USD")  # no SGD amount yet, so left out and flagged
     d = web.get("/api/dashboard?month=2026-11").json()
-    assert (d["spent"], d["moved"], d["income"], d["no_rate"], d["per_day"]) == (700, 99999, 5000, 1, 23)
+    assert (d["spent"], d["moved"], d["income"], d["no_rate"], d["per_day"]) == (700, 99999, 5000, 1, 0)
     assert sum(x["cents"] for x in d["days"]) == sum(x["cents"] for x in d["categories"]) == d["months"][-1]["cents"] == 700
+
+
+def test_median_per_day(conn, web, monkeypatch):
+    monkeypatch.setattr(db, "now", lambda: datetime(2026, 12, 4, 12))
+    for d, cents in ((1, 1000), (2, 200000), (3, 2000)):  # nothing yet on the 4th, which counts as 0
+        web.post("/api/transactions", json={"merchant": "X", "currency": "SGD", "kind": "spend", "cents": cents, "at": f"2026-12-0{d}T10:00"}).raise_for_status()
+    assert web.get("/api/dashboard?month=2026-12").json()["per_day"] == 1500  # one big day barely moves it
+    assert web.get("/api/dashboard?month=2026-11").json()["per_day"] == 0
 
 
 def test_split_payments(conn, web, monkeypatch):
